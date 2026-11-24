@@ -85,6 +85,9 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
   const [courses, setCourses] = useState<Course[]>([])
   const [programId, setProgramId] = useState('')
   const [yearStart, setYearStart] = useState('')
+  // Academic Year follows the Active version until the manager explicitly
+  // picks a year to inspect an older version.
+  const [manualYearPick, setManualYearPick] = useState(false)
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [loading, setLoading] = useState(true)
@@ -171,15 +174,6 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
     return [...set].sort((a, b) => a - b)
   }, [resources])
 
-  const working = useMemo(
-    () =>
-      resources.find((r) => {
-        const pid = relId((r as Resource & { program_id?: string | null }).program_id)
-        return (!pid || pid === programId) && String(r.sy_start ?? '') === yearStart
-      }) ?? null,
-    [resources, programId, yearStart],
-  )
-
   const programLabel = programs.find((p) => p.id === programId)
   const yearText = yearStart ? `${yearStart}-${Number(yearStart) + 1}` : ''
   const scopeLabel = [programLabel?.code || programLabel?.name, yearText].filter(Boolean).join(' · ')
@@ -202,6 +196,28 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
       return prefix.length > 0 && name.startsWith(prefix)
     })
   }, [courses, resources, programId, programLabel?.code])
+
+  const activeVersion = versions.find((v) => v.status === 'active') ?? null
+
+  // Switching the Active version (or program) makes that version's plan current.
+  useEffect(() => {
+    if (!activeVersion) return
+    setManualYearPick(false)
+    const ay = activeVersion.start_implementation_ay ||
+      (activeVersion.sy_start != null ? String(activeVersion.sy_start) : '')
+    const startYear = ay ? Number(ay.slice(0, 4)) : NaN
+    setYearStart(Number.isNaN(startYear) ? '' : String(startYear))
+  }, [programId, activeVersion?.id])
+
+  const working = useMemo(() => {
+    if (!manualYearPick && activeVersion) return activeVersion
+    return (
+      resources.find((r) => {
+        const pid = relId((r as Resource & { program_id?: string | null }).program_id)
+        return (!pid || pid === programId) && String(r.sy_start ?? '') === yearStart
+      }) ?? null
+    )
+  }, [resources, programId, yearStart, manualYearPick, activeVersion])
 
   const vq = versionQuery.trim().toLowerCase()
   const filteredVersions = versions.filter((v) =>
@@ -558,6 +574,11 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
       </div>
 
       {notice && <p className="curriculum26__notice" role="status">{notice}</p>}
+      {versions.length > 0 && !activeVersion && (
+        <p className="curriculum26__notice curriculum26__notice--warn">
+          No active curriculum version. Turn one on in Curriculum Versions to make it the current plan.
+        </p>
+      )}
 
       <div className="curriculum26__filters">
         <label className="field">
@@ -573,7 +594,8 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
         </label>
         <label className="field">
           <span>Academic Year</span>
-          <select className="input input--sm" value={yearStart} onChange={(e) => setYearStart(e.target.value)}>
+          <select className="input input--sm" value={yearStart}
+            onChange={(e) => { setYearStart(e.target.value); setManualYearPick(true) }}>
             <option value="">All years</option>
             {years.map((y) => (
               <option key={y} value={String(y)}>

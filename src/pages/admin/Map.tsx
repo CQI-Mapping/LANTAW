@@ -515,8 +515,8 @@ export default function SubjectView({ profile }: { profile?: { role?: string | n
     [allClos, selectedCloId],
   )
 
-  // Curriculum options the picker offers — every active record, newest
-  // school year first. Ordering reads the structured school year
+  // Curriculum options the picker offers — active and inactive (historical)
+  // records, newest school year first. Ordering reads the structured school year
   // (migration 020) and falls back to the pair in the record's name for
   // rows it never reached; unparseable ones trail, sorted by label.
   const allCurricula = useMemo(() => {
@@ -550,10 +550,10 @@ export default function SubjectView({ profile }: { profile?: { role?: string | n
     return found
   }, [programCourses, datasets])
 
-  // A program's default curriculum, by program year: among its assigned
-  // records, one covering the current school year wins (structured field
-  // first, the label's pair second), else the first assignment — opening
-  // on a year the program carries beats opening on a blank grid.
+  // A program's default curriculum: the Active version wins because it is
+  // the current implementation. With none active, one covering the current
+  // school year wins (structured field first, label's pair second), else the
+  // first assignment.
   const pickDefaultCurriculum = useCallback(
     (programId: string | null): Resource | null => {
       if (!programId || !datasets) return null
@@ -574,6 +574,8 @@ export default function SubjectView({ profile }: { profile?: { role?: string | n
         if (rec) assigned.push(rec)
       }
       if (assigned.length === 0) return null
+      const active = assigned.find((r) => r.status === 'active')
+      if (active) return active
       const eff = (r: Resource) =>
         r.sy_start ?? labelSchoolYearStart(`${r.code ?? ''} ${r.title ?? ''}`)
       const sy = schoolYearStartFor()
@@ -844,7 +846,11 @@ export default function SubjectView({ profile }: { profile?: { role?: string | n
         : resources
       const activePos = scopedPos.filter(isActive)
       setDatasets({
-        resources: scopedResources.filter(isActive),
+        // Inactive curriculum versions stay in the picker as historical
+        // records; only archived ones leave it.
+        resources: scopedResources.filter(
+          (r) => !r.status || r.status === 'active' || r.status === 'inactive',
+        ),
         clos: scopedClos.filter(isActive),
         pos: activePos,
         peos: scopedPeos.filter(isActive),

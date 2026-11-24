@@ -10945,6 +10945,11 @@ html.lantaw-dark .g26-bulletlib__tile.active {
   font-weight: 600;
 }
 
+.curriculum26__notice--warn {
+  background: #fff8e6;
+  color: #7a5b12;
+}
+
 /* Draft add/remove edits stay in state until Save changes is pressed. */
 .curriculum26__draft {
   display: flex;
