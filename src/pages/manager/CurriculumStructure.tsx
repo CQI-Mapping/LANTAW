@@ -14,6 +14,7 @@ import {
   deleteCurriculumUpload,
   deleteCourse,
   createCourse,
+  updateResource,
   addActivityLog,
   type CurriculumUpload,
   type Course,
@@ -98,6 +99,7 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
   const [pendingAdds, setPendingAdds] = useState<DraftCourse[]>([])
   const [pendingRemoves, setPendingRemoves] = useState<Course[]>([])
   const [saving, setSaving] = useState(false)
+  const [busyVersionId, setBusyVersionId] = useState('')
 
   const myProgramId = profile?.program_id ?? null
 
@@ -107,8 +109,12 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
       if (cancelled) return
       const scopedPrograms = p.status === 'fulfilled' ? visiblePrograms(p.value, profile) : []
       setPrograms(scopedPrograms)
+      // Inactive versions stay listed so a manager can switch back to them;
+      // only archived records leave the plan entirely.
       const activeResources =
-        r.status === 'fulfilled' ? r.value.filter((x) => !x.status || x.status === 'active') : []
+        r.status === 'fulfilled'
+          ? r.value.filter((x) => !x.status || x.status === 'active' || x.status === 'inactive')
+          : []
       setResources(activeResources)
       setCourses(c.status === 'fulfilled' ? c.value : [])
       setProgramId((prev) =>
@@ -172,6 +178,18 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
   const programLabel = programs.find((p) => p.id === programId)
   const yearText = yearStart ? `${yearStart}-${Number(yearStart) + 1}` : ''
   const scopeLabel = [programLabel?.code || programLabel?.name, yearText].filter(Boolean).join(' · ')
+
+  // A program can hold several curriculum versions. They are the records its
+  // subjects carry — resources themselves have no program_id.
+  const versions = useMemo(() => {
+    const ids = new Set(
+      courses
+        .filter((c) => relId(c.program_id) === programId)
+        .map((c) => relId(c.curriculum_id))
+        .filter(Boolean),
+    )
+    return resources.filter((r) => ids.has(r.id))
+  }, [courses, resources, programId])
 
   // Each program / academic-year combination is its own curriculum structure.
   // Drafts from other structures stay staged but are saved independently.
@@ -400,6 +418,29 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
     setSaving(false)
   }
 
+  const handleSetActive = async (version: Resource) => {
+    setBusyVersionId(version.id)
+    try {
+      for (const v of versions) {
+        const next = v.id === version.id ? 'active' : 'inactive'
+        if ((v.status || 'active') !== next) await updateResource(v.id, { status: next })
+      }
+      await addActivityLog('curriculum.activated', {
+        entity: 'resource',
+        entity_id: version.id,
+        label: `${version.code || version.title} — active for ${programLabel?.code || 'the program'}`,
+      })
+      const fresh = await fetchResources()
+      setResources(fresh.filter((x) => !x.status || x.status === 'active' || x.status === 'inactive'))
+      if (version.sy_start != null) setYearStart(String(version.sy_start))
+      setNotice(`${version.code || version.title} is now the active curriculum version.`)
+    } catch (e) {
+      setNotice('Failed to change the active version: ' + (e instanceof Error ? e.message : String(e)))
+    } finally {
+      setBusyVersionId('')
+    }
+  }
+
   const handleDiscard = () => {
     const ids = new Set([...visibleAdds, ...visibleRemoves].map((x) => x.id))
     setPendingAdds((prev) => prev.filter((d) => !ids.has(d.id)))
@@ -484,6 +525,44 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
           </span>
         )}
       </div>
+
+      <section className="curriculum26__versions no-print" aria-label="Curriculum versions">
+        <div className="curriculum26__versions-head">
+          <h4>Curriculum versions</h4>
+          <span>One active version per program · old versions stay for reference</span>
+        </div>
+        {versions.length === 0 ? (
+          <p className="curriculum26__versions-empty">
+            No curriculum versions yet for this program. Upload a curriculum to add one.
+          </p>
+        ) : (
+          <ul>
+            {versions.map((v) => {
+              const active = v.status === 'active'
+              return (
+                <li key={v.id}>
+                  <span className={`curriculum26__version-dot${active ? ' is-active' : ''}`} />
+                  <span className="curriculum26__version-name">
+                    {v.code || v.title}
+                    {v.sy_start != null && <small> · {v.sy_start}-{v.sy_start + 1}</small>}
+                  </span>
+                  <span className={`curriculum26__version-status${active ? ' is-active' : ''}`}>
+                    {active ? 'Active' : 'Inactive'}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn--ghost btn--sm"
+                    disabled={active || busyVersionId !== ''}
+                    onClick={() => void handleSetActive(v)}
+                  >
+                    {active ? 'Current' : busyVersionId === v.id ? 'Setting…' : 'Set active'}
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </section>
 
       {uploads.length > 0 && (
         <div className="curriculum26__uploads no-print">

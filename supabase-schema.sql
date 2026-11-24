@@ -88,7 +88,7 @@ CREATE TABLE public.resources (
       code TEXT NOT NULL DEFAULT '',
       description TEXT,
       units INTEGER CHECK (units >= 0),
-      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive', 'archived')),
     created_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
