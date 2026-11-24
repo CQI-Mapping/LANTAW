@@ -11031,13 +11031,32 @@ html.lantaw-dark .g26-bulletlib__tile.active {
   box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.18);
 }
 
+.curriculum26__version-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
 .curriculum26__version-name {
   font-weight: 600;
 }
 
-.curriculum26__version-name small {
+.curriculum26__version-meta {
+  font-size: 10.5px;
   color: var(--text-muted);
-  font-weight: 400;
+}
+
+.curriculum26__version-edit {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 4px;
+}
+
+.curriculum26__version-edit .input--sm {
+  width: 150px;
 }
 
 .curriculum26__version-status {

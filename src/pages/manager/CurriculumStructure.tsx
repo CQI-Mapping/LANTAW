@@ -100,6 +100,10 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
   const [pendingRemoves, setPendingRemoves] = useState<Course[]>([])
   const [saving, setSaving] = useState(false)
   const [busyVersionId, setBusyVersionId] = useState('')
+  const [editingVersionId, setEditingVersionId] = useState('')
+  const [versionAy, setVersionAy] = useState('')
+  const [versionCmo, setVersionCmo] = useState('')
+  const [savingVersion, setSavingVersion] = useState(false)
 
   const myProgramId = profile?.program_id ?? null
 
@@ -418,6 +422,35 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
     setSaving(false)
   }
 
+  const startEditVersion = (v: Resource) => {
+    setEditingVersionId(v.id)
+    setVersionAy(v.start_implementation_ay ?? (v.sy_start != null ? `${v.sy_start}-${v.sy_start + 1}` : ''))
+    setVersionCmo(v.cmo_series ?? '')
+  }
+
+  const handleSaveVersion = async (v: Resource) => {
+    setSavingVersion(true)
+    try {
+      await updateResource(v.id, {
+        start_implementation_ay: versionAy.trim() || null,
+        cmo_series: versionCmo.trim() || null,
+      })
+      await addActivityLog('curriculum.updated', {
+        entity: 'resource',
+        entity_id: v.id,
+        label: `${v.code || v.title} — AY ${versionAy.trim() || '—'}, ${versionCmo.trim() || 'no CMO'}`,
+      })
+      const fresh = await fetchResources()
+      setResources(fresh.filter((x) => !x.status || x.status === 'active' || x.status === 'inactive'))
+      setEditingVersionId('')
+      setNotice(`Details saved for ${v.code || v.title}.`)
+    } catch (e) {
+      setNotice('Failed to save version details: ' + (e instanceof Error ? e.message : String(e)))
+    } finally {
+      setSavingVersion(false)
+    }
+  }
+
   const handleSetActive = async (version: Resource) => {
     setBusyVersionId(version.id)
     try {
@@ -542,13 +575,37 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
               return (
                 <li key={v.id}>
                   <span className={`curriculum26__version-dot${active ? ' is-active' : ''}`} />
-                  <span className="curriculum26__version-name">
-                    {v.code || v.title}
-                    {v.sy_start != null && <small> · {v.sy_start}-{v.sy_start + 1}</small>}
-                  </span>
+                  <div className="curriculum26__version-info">
+                    <span className="curriculum26__version-name">{v.code || v.title}</span>
+                    {(v.start_implementation_ay || v.cmo_series) && (
+                      <span className="curriculum26__version-meta">
+                        {v.start_implementation_ay && `Start Implementation AY ${v.start_implementation_ay}`}
+                        {v.start_implementation_ay && v.cmo_series && ' · '}
+                        {v.cmo_series}
+                      </span>
+                    )}
+                    {editingVersionId === v.id && (
+                      <div className="curriculum26__version-edit">
+                        <input className="input input--sm" value={versionAy} placeholder="AY 2020-2021" aria-label="Start implementation AY"
+                          onChange={(e) => setVersionAy(e.target.value)} />
+                        <input className="input input--sm" value={versionCmo} placeholder="CMO 25 series of 2015" aria-label="CMO series"
+                          onChange={(e) => setVersionCmo(e.target.value)} />
+                        <button type="button" className="btn btn--primary btn--sm" disabled={savingVersion}
+                          onClick={() => void handleSaveVersion(v)}>
+                          {savingVersion ? 'Saving…' : 'Save'}
+                        </button>
+                        <button type="button" className="btn btn--ghost btn--sm" onClick={() => setEditingVersionId('')}>
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                  </div>
                   <span className={`curriculum26__version-status${active ? ' is-active' : ''}`}>
                     {active ? 'Active' : 'Inactive'}
                   </span>
+                  <button type="button" className="btn btn--ghost btn--sm" onClick={() => startEditVersion(v)}>
+                    Edit
+                  </button>
                   <button
                     type="button"
                     className="btn btn--ghost btn--sm"
