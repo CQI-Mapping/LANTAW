@@ -396,7 +396,16 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
           <button type="button" className="btn btn--ghost btn--sm" onClick={() => window.print()}>
             <Icon name="print" size={13} /> Print curriculum
           </button>
-          <button type="button" className="btn btn--primary btn--sm" onClick={() => onNavigate?.('course')}>
+          <button
+            type="button"
+            className="btn btn--primary btn--sm"
+            onClick={() => void handleSave()}
+            disabled={saving || (pendingAdds.length === 0 && pendingRemoves.length === 0)}
+            title="Apply staged subject additions and removals"
+          >
+            <Icon name="check" size={13} /> {saving ? 'Saving…' : 'Save changes'}
+          </button>
+          <button type="button" className="btn btn--ghost btn--sm" onClick={() => onNavigate?.('course')}>
             <Icon name="plus" size={13} /> Add course
           </button>
         </div>
