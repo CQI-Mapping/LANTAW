@@ -950,8 +950,10 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
         <CurriculumPdfImport
           programId={programId}
           programCode={programLabel?.code ?? undefined}
-          curriculumId={working?.id ?? ''}
-          curriculumLabel={working?.title || working?.code || undefined}
+          curriculumId={activeVersion?.id ?? working?.id ?? ''}
+          curriculumLabel={
+            activeVersion?.code || activeVersion?.title || working?.title || working?.code || undefined
+          }
           courses={courses}
           onClose={() => setImportOpen(false)}
           onImported={(created, skipped) => {
