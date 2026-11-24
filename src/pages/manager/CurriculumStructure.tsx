@@ -125,6 +125,9 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
     }
   }, [profile, myProgramId])
 
+  // Selections belong to the structure on screen; don't carry them over.
+  useEffect(() => { setSelectedIds(new Set()) }, [programId, yearStart])
+
   useEffect(() => {
     if (!programId) { setUploads([]); return }
     let cancelled = false
@@ -166,6 +169,23 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
     [resources, programId, yearStart],
   )
 
+  const programLabel = programs.find((p) => p.id === programId)
+  const yearText = yearStart ? `${yearStart}-${Number(yearStart) + 1}` : ''
+  const scopeLabel = [programLabel?.code || programLabel?.name, yearText].filter(Boolean).join(' · ')
+
+  // Each program / academic-year combination is its own curriculum structure.
+  // Drafts from other structures stay staged but are saved independently.
+  const inScope = (x: {
+    program_id: string | { id: string } | null
+    curriculum_id?: string | { id: string } | null
+  }) =>
+    (!programId || relId(x.program_id) === programId) &&
+    (!working || relId(x.curriculum_id) === working.id)
+  const visibleAdds = pendingAdds.filter(inScope)
+  const visibleRemoves = pendingRemoves.filter(inScope)
+  const stagedHere = visibleAdds.length + visibleRemoves.length
+  const stagedElsewhere = pendingAdds.length + pendingRemoves.length - stagedHere
+
   const q = query.trim().toLowerCase()
   const scopedRows = useMemo<PlanRow[]>(() => {
     const rows: PlanRow[] = [
@@ -174,13 +194,10 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
         change: pendingRemoves.some((r) => r.id === c.id) ? 'removed' : null,
       })),
       // A draft only shows in the program / curriculum it was staged for.
-      ...pendingAdds
-        .filter((d) => d.program_id === programId && (!working || d.curriculum_id === working.id))
-        .map((d): PlanRow => ({ course: d, change: 'added' })),
+      ...visibleAdds.map((d): PlanRow => ({ course: d, change: 'added' })),
     ]
     return rows.filter(({ course: c }) => {
-      if (programId && relId(c.program_id) !== programId) return false
-      if (working && relId(c.curriculum_id) !== working.id) return false
+      if (!inScope(c)) return false
       if ('status' in c && c.status && c.status !== 'active') return false
       if (!q) return true
       return [c.code, c.title, 'description' in c ? c.description : null].some((v) =>
@@ -305,13 +322,13 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
   }
 
   const handleSave = async () => {
-    if (pendingAdds.length === 0 && pendingRemoves.length === 0) return
+    if (stagedHere === 0) return
     setSaving(true)
-    const failedAdds: DraftCourse[] = []
-    const failedRemoves: Course[] = []
+    const appliedAdds = new Set<string>()
+    const appliedRemoves = new Set<string>()
     let created = 0
     let removed = 0
-    for (const draft of pendingAdds) {
+    for (const draft of visibleAdds) {
       try {
         await createCourse({
           program_id: draft.program_id,
@@ -326,55 +343,69 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
           semester: draft.semester,
           description: draft.description,
         })
-        await addActivityLog('course.created', {
-          entity: 'course',
-          label: `${draft.code} — ${draft.title} (${termName(draft.year_level, draft.semester)})`,
-        })
         created++
+        appliedAdds.add(draft.id)
+        try {
+          await addActivityLog('course.created', {
+            entity: 'course',
+            label: `${draft.code} — ${draft.title} (${termName(draft.year_level, draft.semester)})`,
+          })
+        } catch {
+          /* an audit failure must not re-stage an already-applied add */
+        }
       } catch {
-        failedAdds.push(draft)
+        /* keeps its place among the staged changes for a retry */
       }
     }
-    for (const course of pendingRemoves) {
+    for (const course of visibleRemoves) {
       try {
         await deleteCourse(course.id)
-        await addActivityLog('course.deleted', {
-          entity: 'course',
-          entity_id: course.id,
-          label: `${course.code} — ${course.title}`,
-        })
         removed++
+        appliedRemoves.add(course.id)
+        try {
+          await addActivityLog('course.deleted', {
+            entity: 'course',
+            entity_id: course.id,
+            label: `${course.code} — ${course.title}`,
+          })
+        } catch {
+          /* an audit failure must not re-stage an already-applied removal */
+        }
       } catch {
-        failedRemoves.push(course)
+        /* keeps its place among the staged changes for a retry */
       }
     }
     // Re-read after writing so the tables always match the database, even
-    // when only part of the batch succeeded.
+    // when only part of the batch succeeded. Only this structure's changes
+    // are cleared — drafts for other programs / years stay staged.
     const latest = await fetchCourses().catch(() => null)
     if (latest) setCourses(latest)
-    setPendingAdds(failedAdds)
-    setPendingRemoves(failedRemoves)
+    setPendingAdds((prev) => prev.filter((d) => !appliedAdds.has(d.id)))
+    setPendingRemoves((prev) => prev.filter((c) => !appliedRemoves.has(c.id)))
     setSelectedIds(new Set())
-    const failed = failedAdds.length + failedRemoves.length
+    const failed = stagedHere - created - removed
+    const where = scopeLabel ? ` for ${scopeLabel}` : ''
     setNotice(
       failed === 0
-        ? `Saved: ${created} subject${created === 1 ? '' : 's'} added, ${removed} removed.`
-        : `Saved ${created} added and ${removed} removed. ${failed} change${failed === 1 ? '' : 's'} failed and remain staged — try again.`,
+        ? `Saved${where}: ${created} subject${created === 1 ? '' : 's'} added, ${removed} removed.`
+        : `Saved${where} ${created} added and ${removed} removed. ${failed} change${failed === 1 ? '' : 's'} failed and remain staged — try again.`,
     )
     setSaving(false)
   }
 
   const handleDiscard = () => {
-    const count = pendingAdds.length + pendingRemoves.length
-    setPendingAdds([])
-    setPendingRemoves([])
-    setSelectedIds(new Set())
+    const ids = new Set([...visibleAdds, ...visibleRemoves].map((x) => x.id))
+    setPendingAdds((prev) => prev.filter((d) => !ids.has(d.id)))
+    setPendingRemoves((prev) => prev.filter((c) => !ids.has(c.id)))
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      for (const id of ids) next.delete(id)
+      return next
+    })
     setAddingTerm(null)
-    setNotice(`${count} staged change${count === 1 ? '' : 's'} discarded.`)
+    const where = scopeLabel ? ` for ${scopeLabel}` : ''
+    setNotice(`${stagedHere} staged change${stagedHere === 1 ? '' : 's'}${where} discarded.`)
   }
-
-  const programLabel = programs.find((p) => p.id === programId)
-  const yearText = yearStart ? `${yearStart}-${Number(yearStart) + 1}` : ''
 
   return (
     <div className="curriculum26">
@@ -400,8 +431,8 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
             type="button"
             className="btn btn--primary btn--sm"
             onClick={() => void handleSave()}
-            disabled={saving || (pendingAdds.length === 0 && pendingRemoves.length === 0)}
-            title="Apply staged subject additions and removals"
+            disabled={saving || stagedHere === 0}
+            title={scopeLabel ? `Apply staged changes for ${scopeLabel}` : 'Apply staged changes'}
           >
             <Icon name="check" size={13} /> {saving ? 'Saving…' : 'Save changes'}
           </button>
@@ -440,6 +471,11 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
           <span className="curriculum26__dot" /> Working curriculum ·{' '}
           {working?.title || working?.code || yearText || 'all years'}
         </span>
+        {stagedElsewhere > 0 && (
+          <span className="curriculum26__other" title="Switch program or academic year to save these">
+            {stagedElsewhere} staged in another structure
+          </span>
+        )}
       </div>
 
       {uploads.length > 0 && (
@@ -504,12 +540,12 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
           </div>
         </div>
 
-        {(pendingAdds.length > 0 || pendingRemoves.length > 0) && (
+        {stagedHere > 0 && (
           <div className="curriculum26__draft no-print" role="status">
             <span className="curriculum26__draft-count">
-              {pendingAdds.length + pendingRemoves.length} unsaved change
-              {pendingAdds.length + pendingRemoves.length === 1 ? '' : 's'} ·{' '}
-              {pendingAdds.length} added, {pendingRemoves.length} removed
+              {stagedHere} unsaved change{stagedHere === 1 ? '' : 's'} ·{' '}
+              {visibleAdds.length} added, {visibleRemoves.length} removed
+              {stagedElsewhere > 0 && ` · ${stagedElsewhere} staged in other structures`}
             </span>
             <button type="button" className="btn btn--primary btn--sm" onClick={() => void handleSave()} disabled={saving}>
               {saving ? 'Saving…' : 'Save changes'}
