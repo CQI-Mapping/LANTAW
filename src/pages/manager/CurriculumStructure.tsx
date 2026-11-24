@@ -50,6 +50,33 @@ const yearLabel = (y: number) =>
   ['', 'First Year', 'Second Year', 'Third Year', 'Fourth Year'][y] || `Year ${y}`
 const semLabel = (s: number) =>
   s === 3 ? 'Midyear' : s === 2 ? 'Second Semester' : 'First Semester'
+const termName = (y: number, s: number) => `${yearLabel(y)} — ${semLabel(s)}`
+
+/** A not-yet-saved subject. It lives only in component state until Save. */
+interface DraftCourse {
+  id: string
+  program_id: string
+  curriculum_id: string | null
+  code: string
+  title: string
+  units: number
+  credit_lecture: number
+  credit_laboratory: number
+  prerequisite: string
+  year_level: number
+  semester: number
+  description: string
+}
+
+/** One row in the plan: a saved course, a staged addition, or a saved course
+ *  marked for removal (kept in the table so the change can be undone). */
+interface PlanRow {
+  course: Course | DraftCourse
+  change: 'added' | 'removed' | null
+}
+
+let draftSeq = 0
+const nextDraftId = () => `draft-${Date.now()}-${++draftSeq}`
 
 export default function CurriculumStructure({ profile, onNavigate }: Props) {
   const [programs, setPrograms] = useState<Program[]>([])
@@ -62,13 +89,15 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
   const [loading, setLoading] = useState(true)
   const [importOpen, setImportOpen] = useState(false)
   const [notice, setNotice] = useState('')
-  const [removingId, setRemovingId] = useState('')
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [uploads, setUploads] = useState<CurriculumUpload[]>([])
   const [deletingUpload, setDeletingUpload] = useState('')
   const [addingTerm, setAddingTerm] = useState<string | null>(null)
   const [newSubject, setNewSubject] = useState({ code: '', title: '', lec: '0', lab: '0', units: '0', prereq: '' })
-  const [addingBusy, setAddingBusy] = useState(false)
+  // Draft edits are held here until the manager presses Save changes.
+  const [pendingAdds, setPendingAdds] = useState<DraftCourse[]>([])
+  const [pendingRemoves, setPendingRemoves] = useState<Course[]>([])
+  const [saving, setSaving] = useState(false)
 
   const myProgramId = profile?.program_id ?? null
 
@@ -138,31 +167,39 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
   )
 
   const q = query.trim().toLowerCase()
-  const scopedCourses = useMemo(
-    () =>
-      courses.filter((c) => {
-        if (programId && relId(c.program_id) !== programId) return false
-        if (working && relId(c.curriculum_id) !== working.id) return false
-        if (!q) return !c.status || c.status === 'active'
-        return (
-          [c.code, c.title, c.description].some((v) => (v || '').toLowerCase().includes(q)) &&
-          (!c.status || c.status === 'active')
-        )
-      }),
-    [courses, programId, working, q],
-  )
+  const scopedRows = useMemo<PlanRow[]>(() => {
+    const rows: PlanRow[] = [
+      ...courses.map((c): PlanRow => ({
+        course: c,
+        change: pendingRemoves.some((r) => r.id === c.id) ? 'removed' : null,
+      })),
+      // A draft only shows in the program / curriculum it was staged for.
+      ...pendingAdds
+        .filter((d) => d.program_id === programId && (!working || d.curriculum_id === working.id))
+        .map((d): PlanRow => ({ course: d, change: 'added' })),
+    ]
+    return rows.filter(({ course: c }) => {
+      if (programId && relId(c.program_id) !== programId) return false
+      if (working && relId(c.curriculum_id) !== working.id) return false
+      if ('status' in c && c.status && c.status !== 'active') return false
+      if (!q) return true
+      return [c.code, c.title, 'description' in c ? c.description : null].some((v) =>
+        (v || '').toLowerCase().includes(q),
+      )
+    })
+  }, [courses, pendingAdds, pendingRemoves, programId, working, q])
 
   const groups = useMemo(() => {
     const list = TERMS.map((term) => ({
       ...term,
       label: term.year === 1 && term.sem === 1 ? `${yearLabel(term.year)} - ${semLabel(term.sem)}` : term.label,
-      rows: scopedCourses
-        .filter((c) => Number(c.year_level) === term.year && Number(c.semester) === term.sem)
-        .sort((a, b) => String(a.code).localeCompare(String(b.code))),
+      rows: scopedRows
+        .filter((r) => Number(r.course.year_level) === term.year && Number(r.course.semester) === term.sem)
+        .sort((a, b) => String(a.course.code).localeCompare(String(b.course.code))),
     }))
     // Empty terms stay visible so a new structure has somewhere to add.
     return list
-  }, [scopedCourses])
+  }, [scopedRows])
 
   const allCollapsed = collapsed.size > 0 && collapsed.size === groups.length
   const toggleAll = () =>
@@ -182,86 +219,73 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
       else next.add(id)
       return next
     })
-  const toggleTerm = (rows: Course[]) =>
+  const toggleTerm = (rows: PlanRow[]) => {
+    // Rows already staged for removal cannot be selected again.
+    const selectable = rows.filter((r) => r.change !== 'removed').map((r) => r.course.id)
     setSelectedIds((prev) => {
       const next = new Set(prev)
-      const allSelected = rows.every((c) => next.has(c.id))
-      for (const c of rows) {
-        if (allSelected) next.delete(c.id)
-        else next.add(c.id)
+      const allSelected = selectable.length > 0 && selectable.every((id) => next.has(id))
+      for (const id of selectable) {
+        if (allSelected) next.delete(id)
+        else next.add(id)
       }
       return next
     })
+  }
 
-  // Removing a subject is a soft archive: managers may update courses
-  // but hard deletion is admin-only, and archived rows leave every plan.
-  const handleRemove = async (course: Course) => {
-    if (
-      !window.confirm(
-        `Delete ${course.code} — ${course.title} from the curriculum? This permanently deletes the subject.`,
-      )
-    )
-      return
-    setRemovingId(course.id)
-    try {
-      await deleteCourse(course.id)
-      await addActivityLog('course.deleted', {
-        entity: 'course',
-        entity_id: course.id,
-        label: `${course.code} — ${course.title}`,
+  // Adds and removals are staged in component state; nothing reaches the
+  // database until Save changes. Clicking a staged row's ✕ again undoes it.
+  const stageRemove = (course: Course | DraftCourse) => {
+    if (course.id.startsWith('draft-')) {
+      setPendingAdds((prev) => prev.filter((d) => d.id !== course.id))
+      setSelectedIds((prev) => {
+        const next = new Set(prev)
+        next.delete(course.id)
+        return next
       })
-      setCourses((prev) => prev.filter((c) => c.id !== course.id))
-      setNotice(`${course.code} was deleted from the curriculum plan.`)
-    } catch (e) {
-      setNotice('Failed to remove the subject: ' + (e instanceof Error ? e.message : String(e)))
-    } finally {
-      setRemovingId('')
-    }
-  }
-
-  const handleRemoveSelected = async () => {
-    const picked = courses.filter((c) => selectedIds.has(c.id))
-    if (picked.length === 0) return
-    if (
-      !window.confirm(
-        `Delete ${picked.length} subject${picked.length === 1 ? '' : 's'} from the curriculum? This permanently deletes them.`,
-      )
-    )
+      setNotice(`${course.code} was removed from the draft additions.`)
       return
-    setRemovingId('bulk')
-    let removed = 0
-    try {
-      for (const course of picked) {
-        await deleteCourse(course.id)
-        await addActivityLog('course.deleted', {
-          entity: 'course',
-          entity_id: course.id,
-          label: `${course.code} — ${course.title}`,
-        })
-        removed++
-      }
-      const ids = new Set(picked.map((c) => c.id))
-      setCourses((prev) => prev.filter((c) => !ids.has(c.id)))
-      setSelectedIds(new Set())
-      setNotice(`${removed} subject${removed === 1 ? '' : 's'} deleted from the curriculum plan.`)
-    } catch (e) {
-      setNotice('Failed to remove the subjects: ' + (e instanceof Error ? e.message : String(e)))
-    } finally {
-      setRemovingId('')
     }
+    const saved = course as Course
+    const alreadyStaged = pendingRemoves.some((r) => r.id === saved.id)
+    setPendingRemoves((prev) =>
+      alreadyStaged ? prev.filter((r) => r.id !== saved.id) : [...prev, saved],
+    )
+    setNotice(
+      alreadyStaged
+        ? `Removal of ${saved.code} undone.`
+        : `${saved.code} staged for removal. Click Save changes to apply.`,
+    )
   }
 
-  const handleAddSubject = async (term: { year: number; sem: number; label: string }) => {
+  const stageRemoveSelected = () => {
+    const drafts = pendingAdds.filter((d) => selectedIds.has(d.id))
+    const saved = courses.filter(
+      (c) => selectedIds.has(c.id) && !pendingRemoves.some((r) => r.id === c.id),
+    )
+    if (drafts.length === 0 && saved.length === 0) return
+    setPendingAdds((prev) => prev.filter((d) => !selectedIds.has(d.id)))
+    setPendingRemoves((prev) => [...prev, ...saved])
+    setSelectedIds(new Set())
+    const count = drafts.length + saved.length
+    setNotice(`Staged ${count} change${count === 1 ? '' : 's'}. Click Save changes to apply.`)
+  }
+
+  const handleAddSubject = (term: { year: number; sem: number; label: string }) => {
     const code = newSubject.code.trim().toUpperCase()
     const title = newSubject.title.trim()
     if (!code || !title) { setNotice('Code and descriptive title are required.'); return }
-    if (courses.some((c) => sameProgramOf(c, programId) && c.code.toUpperCase() === code)) {
-      setNotice(`${code} already exists in this program.`)
+    if (
+      courses.some((c) => sameProgramOf(c, programId) && c.code.toUpperCase() === code) ||
+      pendingAdds.some((d) => d.program_id === programId && d.code.toUpperCase() === code)
+    ) {
+      setNotice(`${code} already exists in this program (or is already staged).`)
       return
     }
-    setAddingBusy(true)
-    try {
-      await createCourse({
+    setPendingAdds((prev) => [
+      ...prev,
+      {
+        id: nextDraftId(),
         program_id: programId,
         curriculum_id: working?.id ?? null,
         code,
@@ -273,21 +297,80 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
         year_level: term.year,
         semester: term.sem,
         description: '',
-      })
-      await addActivityLog('course.created', {
-        entity: 'course',
-        label: `${code} — ${title} (${term.label})`,
-      })
-      const created = await fetchCourses()
-      setCourses(created)
-      setNewSubject({ code: '', title: '', lec: '0', lab: '0', units: '0', prereq: '' })
-      setAddingTerm(null)
-      setNotice(`${code} added to ${term.label}.`)
-    } catch (e) {
-      setNotice('Failed to add the subject: ' + (e instanceof Error ? e.message : String(e)))
-    } finally {
-      setAddingBusy(false)
+      },
+    ])
+    setNewSubject({ code: '', title: '', lec: '0', lab: '0', units: '0', prereq: '' })
+    setAddingTerm(null)
+    setNotice(`${code} staged for ${termName(term.year, term.sem)}. Click Save changes to apply.`)
+  }
+
+  const handleSave = async () => {
+    if (pendingAdds.length === 0 && pendingRemoves.length === 0) return
+    setSaving(true)
+    const failedAdds: DraftCourse[] = []
+    const failedRemoves: Course[] = []
+    let created = 0
+    let removed = 0
+    for (const draft of pendingAdds) {
+      try {
+        await createCourse({
+          program_id: draft.program_id,
+          curriculum_id: draft.curriculum_id,
+          code: draft.code,
+          title: draft.title,
+          units: draft.units,
+          credit_lecture: draft.credit_lecture,
+          credit_laboratory: draft.credit_laboratory,
+          prerequisite: draft.prerequisite,
+          year_level: draft.year_level,
+          semester: draft.semester,
+          description: draft.description,
+        })
+        await addActivityLog('course.created', {
+          entity: 'course',
+          label: `${draft.code} — ${draft.title} (${termName(draft.year_level, draft.semester)})`,
+        })
+        created++
+      } catch {
+        failedAdds.push(draft)
+      }
     }
+    for (const course of pendingRemoves) {
+      try {
+        await deleteCourse(course.id)
+        await addActivityLog('course.deleted', {
+          entity: 'course',
+          entity_id: course.id,
+          label: `${course.code} — ${course.title}`,
+        })
+        removed++
+      } catch {
+        failedRemoves.push(course)
+      }
+    }
+    // Re-read after writing so the tables always match the database, even
+    // when only part of the batch succeeded.
+    const latest = await fetchCourses().catch(() => null)
+    if (latest) setCourses(latest)
+    setPendingAdds(failedAdds)
+    setPendingRemoves(failedRemoves)
+    setSelectedIds(new Set())
+    const failed = failedAdds.length + failedRemoves.length
+    setNotice(
+      failed === 0
+        ? `Saved: ${created} subject${created === 1 ? '' : 's'} added, ${removed} removed.`
+        : `Saved ${created} added and ${removed} removed. ${failed} change${failed === 1 ? '' : 's'} failed and remain staged — try again.`,
+    )
+    setSaving(false)
+  }
+
+  const handleDiscard = () => {
+    const count = pendingAdds.length + pendingRemoves.length
+    setPendingAdds([])
+    setPendingRemoves([])
+    setSelectedIds(new Set())
+    setAddingTerm(null)
+    setNotice(`${count} staged change${count === 1 ? '' : 's'} discarded.`)
   }
 
   const programLabel = programs.find((p) => p.id === programId)
@@ -404,13 +487,29 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
                 <button type="button" className="btn btn--ghost btn--sm" onClick={() => setSelectedIds(new Set())}>
                   Clear
                 </button>
-                <button type="button" className="btn btn--danger btn--sm" onClick={() => void handleRemoveSelected()} disabled={removingId === 'bulk'}>
-                  {removingId === 'bulk' ? 'Removing…' : `Remove ${selectedIds.size}`}
+                <button type="button" className="btn btn--danger btn--sm" onClick={stageRemoveSelected}>
+                  Stage {selectedIds.size} removal{selectedIds.size === 1 ? '' : 's'}
                 </button>
               </>
             )}
           </div>
         </div>
+
+        {(pendingAdds.length > 0 || pendingRemoves.length > 0) && (
+          <div className="curriculum26__draft no-print" role="status">
+            <span className="curriculum26__draft-count">
+              {pendingAdds.length + pendingRemoves.length} unsaved change
+              {pendingAdds.length + pendingRemoves.length === 1 ? '' : 's'} ·{' '}
+              {pendingAdds.length} added, {pendingRemoves.length} removed
+            </span>
+            <button type="button" className="btn btn--primary btn--sm" onClick={() => void handleSave()} disabled={saving}>
+              {saving ? 'Saving…' : 'Save changes'}
+            </button>
+            <button type="button" className="btn btn--ghost btn--sm" onClick={handleDiscard} disabled={saving}>
+              Discard
+            </button>
+          </div>
+        )}
 
         {loading ? (
           <p className="curriculum26__empty">Loading curriculum…</p>
@@ -435,9 +534,12 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
                   {yearGroups.map((g) => {
                     const key = g.label + g.year
                     const open = !collapsed.has(key)
-                    const totalLec = g.rows.reduce((s, c) => s + (Number(c.credit_lecture) || 0), 0)
-                    const totalLab = g.rows.reduce((s, c) => s + (Number(c.credit_laboratory) || 0), 0)
-                    const totalUnits = g.rows.reduce((s, c) => s + (Number(c.units) || 0), 0)
+                    // Totals preview the saved result: staged additions count,
+                    // staged removals do not.
+                    const effective = g.rows.filter((r) => r.change !== 'removed')
+                    const totalLec = effective.reduce((s, r) => s + (Number(r.course.credit_lecture) || 0), 0)
+                    const totalLab = effective.reduce((s, r) => s + (Number(r.course.credit_laboratory) || 0), 0)
+                    const totalUnits = effective.reduce((s, r) => s + (Number(r.course.units) || 0), 0)
                     return (
                       <section key={key} className="curriculum26__term">
                         <button
@@ -447,7 +549,7 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
                         >
                           <span>{g.label}</span>
                           <span className="curriculum26__term-count">
-                            {g.rows.length} course{g.rows.length === 1 ? '' : 's'}
+                            {effective.length} course{effective.length === 1 ? '' : 's'}
                           </span>
                           <span
                             className="curriculum26__add no-print"
@@ -466,7 +568,7 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
                                 <th>
                                   <input
                                     type="checkbox"
-                                    checked={g.rows.length > 0 && g.rows.every((c) => selectedIds.has(c.id))}
+                                    checked={effective.length > 0 && effective.every((r) => selectedIds.has(r.course.id))}
                                     onChange={() => toggleTerm(g.rows)}
                                     aria-label={`Select all subjects in ${g.label}`}
                                   />
@@ -483,38 +585,62 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
                               </tr>
                             </thead>
                             <tbody>
-                              {g.rows.map((c) => (
-                                <tr key={c.id}>
-                                  <td className="curriculum26__check-cell">
-                                    <input
-                                      type="checkbox"
-                                      checked={selectedIds.has(c.id)}
-                                      onChange={() => toggleSelected(c.id)}
-                                      aria-label={`Select ${c.code} for removal`}
-                                    />
-                                  </td>
-                                  <td />
-                                  <td>{subjectOf(c.code)}</td>
-                                  <td className="curriculum26__code">{c.code}</td>
-                                  <td>{c.title}</td>
-                                  <td>{c.credit_lecture}</td>
-                                  <td>{c.credit_laboratory}</td>
-                                  <td>{c.units}</td>
-                                  <td>{c.prerequisite || 'None'}</td>
-                                  <td className="curriculum26__remove-cell">
-                                    <button
-                                      type="button"
-                                      className="curriculum26__remove"
-                                      title={`Remove ${c.code} from the curriculum`}
-                                      aria-label={`Remove ${c.code} from the curriculum`}
-                                      disabled={removingId === c.id}
-                                      onClick={() => void handleRemove(c)}
-                                    >
-                                      ✕
-                                    </button>
-                                  </td>
-                                </tr>
-                              ))}
+                              {g.rows.map((row) => {
+                                const c = row.course
+                                const isAdded = row.change === 'added'
+                                const isRemoved = row.change === 'removed'
+                                const action = isRemoved
+                                  ? `Undo removal of ${c.code}`
+                                  : isAdded
+                                    ? `Cancel adding ${c.code}`
+                                    : `Stage ${c.code} for removal`
+                                return (
+                                  <tr
+                                    key={c.id}
+                                    className={
+                                      isRemoved
+                                        ? 'curriculum26__row--removed'
+                                        : isAdded
+                                          ? 'curriculum26__row--added'
+                                          : undefined
+                                    }
+                                  >
+                                    <td className="curriculum26__check-cell">
+                                      <input
+                                        type="checkbox"
+                                        disabled={isRemoved}
+                                        checked={selectedIds.has(c.id)}
+                                        onChange={() => toggleSelected(c.id)}
+                                        aria-label={`Select ${c.code} for removal`}
+                                      />
+                                    </td>
+                                    <td />
+                                    <td>{subjectOf(c.code)}</td>
+                                    <td className="curriculum26__code">
+                                      {c.code}
+                                      {isAdded && <span className="curriculum26__badge">new</span>}
+                                      {isRemoved && <span className="curriculum26__badge curriculum26__badge--remove">remove</span>}
+                                    </td>
+                                    <td>{c.title}</td>
+                                    <td>{c.credit_lecture}</td>
+                                    <td>{c.credit_laboratory}</td>
+                                    <td>{c.units}</td>
+                                    <td>{c.prerequisite || 'None'}</td>
+                                    <td className="curriculum26__remove-cell">
+                                      <button
+                                        type="button"
+                                        className="curriculum26__remove"
+                                        title={action}
+                                        aria-label={action}
+                                        disabled={saving}
+                                        onClick={() => stageRemove(c)}
+                                      >
+                                        {isRemoved ? '↺' : '✕'}
+                                      </button>
+                                    </td>
+                                  </tr>
+                                )
+                              })}
                               {addingTerm === key && (
                                 <tr className="curriculum26__newrow">
                                   <td colSpan={10}>
@@ -531,9 +657,9 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
                                         onChange={(e) => setNewSubject((s) => ({ ...s, units: e.target.value }))} />
                                       <input className="input input--sm" value={newSubject.prereq} placeholder="Pre-Req" aria-label="New subject prerequisite"
                                         onChange={(e) => setNewSubject((s) => ({ ...s, prereq: e.target.value }))} />
-                                      <button type="button" className="btn btn--primary btn--sm" disabled={addingBusy}
-                                        onClick={() => void handleAddSubject(g)}>
-                                        {addingBusy ? 'Adding…' : 'Add'}
+                                      <button type="button" className="btn btn--primary btn--sm"
+                                        onClick={() => handleAddSubject(g)}>
+                                        Stage add
                                       </button>
                                       <button type="button" className="btn btn--ghost btn--sm" onClick={() => setAddingTerm(null)}>Cancel</button>
                                     </div>

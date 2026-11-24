@@ -10945,6 +10945,56 @@ html.lantaw-dark .g26-bulletlib__tile.active {
   font-weight: 600;
 }
 
+/* Draft add/remove edits stay in state until Save changes is pressed. */
+.curriculum26__draft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #fff8e6;
+  border: 1px solid #e6c873;
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+}
+
+.curriculum26__draft-count {
+  margin-right: auto;
+  font-size: 12px;
+  font-weight: 700;
+  color: #7a5b12;
+}
+
+.curriculum26__row--added td {
+  background: var(--g100);
+}
+
+.curriculum26__row--removed td {
+  background: #f6f2f2;
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.curriculum26__row--removed .curriculum26__remove,
+.curriculum26__row--added .curriculum26__remove {
+  text-decoration: none;
+}
+
+.curriculum26__badge {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--g700);
+  color: #ffffff;
+  font: 700 8px 'DM Sans', 'Inter', sans-serif;
+  text-transform: uppercase;
+  text-decoration: none;
+}
+
+.curriculum26__badge--remove {
+  background: #9b2c2c;
+}
+
 .curriculum26__status {
   margin-left: auto;
   align-self: center;
@@ -11201,7 +11251,8 @@ html.lantaw-dark .g26-bulletlib__tile.active {
 
 @media print {
   .curriculum26__add,
-  .curriculum26__newrow {
+  .curriculum26__newrow,
+  .curriculum26__badge {
     display: none;
   }
 }
