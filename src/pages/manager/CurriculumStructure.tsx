@@ -471,24 +471,36 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
     }
   }
 
-  const handleSetActive = async (version: Resource) => {
+  const handleToggleVersion = async (version: Resource) => {
+    const turningOff = version.status === 'active'
     setBusyVersionId(version.id)
     try {
-      for (const v of versions) {
-        const next = v.id === version.id ? 'active' : 'inactive'
-        if ((v.status || 'active') !== next) await updateResource(v.id, { status: next })
+      if (turningOff) {
+        // A program may have no active version — the switch is a real toggle.
+        await updateResource(version.id, { status: 'inactive' })
+        await addActivityLog('curriculum.deactivated', {
+          entity: 'resource',
+          entity_id: version.id,
+          label: `${version.code || version.title} — inactive for ${programLabel?.code || 'the program'}`,
+        })
+        setNotice(`${version.code || version.title} is now Inactive. No version is active for this program.`)
+      } else {
+        for (const v of versions) {
+          const next = v.id === version.id ? 'active' : 'inactive'
+          if ((v.status || 'active') !== next) await updateResource(v.id, { status: next })
+        }
+        await addActivityLog('curriculum.activated', {
+          entity: 'resource',
+          entity_id: version.id,
+          label: `${version.code || version.title} — active for ${programLabel?.code || 'the program'}`,
+        })
+        const ay = version.start_implementation_ay || (version.sy_start != null ? String(version.sy_start) : '')
+        const startYear = ay ? Number(ay.slice(0, 4)) : NaN
+        if (!Number.isNaN(startYear)) setYearStart(String(startYear))
+        setNotice(`${version.code || version.title} is now the active curriculum version.`)
       }
-      await addActivityLog('curriculum.activated', {
-        entity: 'resource',
-        entity_id: version.id,
-        label: `${version.code || version.title} — active for ${programLabel?.code || 'the program'}`,
-      })
       const fresh = await fetchResources()
       setResources(fresh.filter((x) => !x.status || x.status === 'active' || x.status === 'inactive'))
-      const ay = version.start_implementation_ay || (version.sy_start != null ? String(version.sy_start) : '')
-      const startYear = ay ? Number(ay.slice(0, 4)) : NaN
-      if (!Number.isNaN(startYear)) setYearStart(String(startYear))
-      setNotice(`${version.code || version.title} is now the active curriculum version.`)
     } catch (e) {
       setNotice('Failed to change the active version: ' + (e instanceof Error ? e.message : String(e)))
     } finally {
@@ -631,9 +643,9 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
                         <input
                           type="checkbox"
                           checked={active}
-                          disabled={active || busyVersionId !== ''}
-                          aria-label={`Set ${v.code || v.title} active`}
-                          onChange={() => void handleSetActive(v)}
+                          disabled={busyVersionId !== ''}
+                          aria-label={`${active ? 'Turn off' : 'Turn on'} ${v.code || v.title}`}
+                          onChange={() => void handleToggleVersion(v)}
                         />
                         <span className="curriculum26__switch" aria-hidden="true" />
                       </label>
@@ -655,7 +667,7 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
         )}
         <p className="curriculum26__versions-note">
           <strong>How the status works:</strong> Active means this curriculum is the current implementation for its program.
-          Inactive versions remain available as historical records. Activating another version switches the current version.
+          Inactive versions remain available as historical records. Turn a switch on to make that version current (the others turn off), or turn it off to leave none active.
         </p>
       </section>
 
