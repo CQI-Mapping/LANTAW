@@ -322,7 +322,14 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
   }
 
   const handleSave = async () => {
-    if (stagedHere === 0) return
+    if (stagedHere === 0) {
+      // Still respond so the button is useful even on an unchanged plan.
+      const latest = await fetchCourses().catch(() => null)
+      if (latest) setCourses(latest)
+      const where = scopeLabel ? ` for ${scopeLabel}` : ''
+      setNotice(`No changes to save${where} — the curriculum structure is up to date.`)
+      return
+    }
     setSaving(true)
     const appliedAdds = new Set<string>()
     const appliedRemoves = new Set<string>()
@@ -431,8 +438,8 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
             type="button"
             className="btn btn--primary btn--sm"
             onClick={() => void handleSave()}
-            disabled={saving || stagedHere === 0}
-            title={scopeLabel ? `Apply staged changes for ${scopeLabel}` : 'Apply staged changes'}
+            disabled={saving}
+            title={scopeLabel ? `Save curriculum structure for ${scopeLabel}` : 'Save curriculum structure'}
           >
             <Icon name="check" size={13} /> {saving ? 'Saving…' : 'Save changes'}
           </button>
