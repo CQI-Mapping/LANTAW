@@ -401,7 +401,7 @@ export default function SubjectView({ profile }: { profile?: { role?: string | n
           const sorted = [...visiblePrograms(p, profile)].sort((a, b) =>
             String(a.name || a.code).localeCompare(String(b.name || b.code)))
           setPrograms(sorted)
-          setCourses(c.filter(isActive).sort((a, b) => String(a.code).localeCompare(String(b.code))))
+          setCourses(coursesForViewer(c).filter(isActive).sort((a, b) => String(a.code).localeCompare(String(b.code))))
           setPoList(sortPos(pos.filter((p) => isActive(p) && isManagerCmCategory(p))))
           if (sorted.length > 0 && !selectedProgramId) setSelectedProgramId(sorted[0].id)
         }
@@ -413,6 +413,23 @@ export default function SubjectView({ profile }: { profile?: { role?: string | n
     })()
     return () => { cancelled = true }
   }, [])
+
+  // Managers and faculty may only work with subjects of their assigned
+  // program. Admins keep the whole catalog. The datasets below already do
+  // this; the courses list must agree, or another program's subjects leak
+  // into prerequisite links, upstream matches and subject counts.
+  const coursesForViewer = useCallback(
+    (all: Course[]) => {
+      if (profile?.role === 'admin') return all
+      const pid = profile?.program_id ?? null
+      if (!pid) return []
+      return all.filter((c) => {
+        const opt = c.program_id
+        return (opt && typeof opt === 'object' ? opt.id : opt) === pid
+      })
+    },
+    [profile?.role, profile?.program_id],
+  )
 
   const programCourses = useMemo(
     () => courses.filter((c) => {
@@ -809,9 +826,7 @@ export default function SubjectView({ profile }: { profile?: { role?: string | n
       const scopeId = profile?.role === 'admin' ? null : profile?.program_id ?? null
       const pidOf = (v: string | { id: string } | null | undefined) =>
         v && typeof v === 'object' ? v.id : v
-      const scopedCourses = scopeId
-        ? cs.filter((c) => pidOf(c.program_id) === scopeId)
-        : cs
+      const scopedCourses = coursesForViewer(cs)
       const courseCodes = new Set(scopedCourses.map((c) => normalizeCode(c.code)))
       const scopedClos = scopeId
         ? clos.filter((c) => courseCodes.has(normalizeCode(c.course || '')))
@@ -881,7 +896,7 @@ export default function SubjectView({ profile }: { profile?: { role?: string | n
       const sorted = [...visiblePrograms(p, profile)].sort((a, b) =>
         String(a.name || a.code).localeCompare(String(b.name || b.code)))
       setPrograms(sorted)
-      setCourses(c.filter(isActive).sort((a, b) => String(a.code).localeCompare(String(b.code))))
+      setCourses(coursesForViewer(c).filter(isActive).sort((a, b) => String(a.code).localeCompare(String(b.code))))
       setPoList(sortPos(pos.filter((p) => isActive(p) && isManagerCmCategory(p))))
       setSelectedProgramId((cur) => cur ?? sorted[0]?.id ?? cur)
     } catch {
