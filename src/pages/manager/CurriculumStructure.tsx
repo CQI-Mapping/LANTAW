@@ -14,7 +14,6 @@ import {
   deleteCurriculumUpload,
   deleteCourse,
   createCourse,
-  createResource,
   updateResource,
   addActivityLog,
   type CurriculumUpload,
@@ -23,7 +22,6 @@ import {
   type Resource,
 } from '../../services/database'
 import { visiblePrograms } from '../../utils/programScope'
-import { supabase } from '../../utils/supabaseClient'
 
 interface Props {
   profile?: { role?: string | null; program_id?: string | null } | null
@@ -102,16 +100,11 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
   const [pendingRemoves, setPendingRemoves] = useState<Course[]>([])
   const [saving, setSaving] = useState(false)
   const [busyVersionId, setBusyVersionId] = useState('')
-  const [editingVersionId, setEditingVersionId] = useState('')
   const [versionAy, setVersionAy] = useState('')
   const [versionCmo, setVersionCmo] = useState('')
   const [savingVersion, setSavingVersion] = useState(false)
-  const [showNewVersion, setShowNewVersion] = useState(false)
-  const [newVersionCode, setNewVersionCode] = useState('')
-  const [newVersionAy, setNewVersionAy] = useState('')
-  const [newVersionCmo, setNewVersionCmo] = useState('')
-  const [newVersionActive, setNewVersionActive] = useState(false)
-  const [creatingVersion, setCreatingVersion] = useState(false)
+  const [versionQuery, setVersionQuery] = useState('')
+  const [detailsVersionId, setDetailsVersionId] = useState('')
 
   const myProgramId = profile?.program_id ?? null
 
@@ -209,6 +202,20 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
       return prefix.length > 0 && name.startsWith(prefix)
     })
   }, [courses, resources, programId, programLabel?.code])
+
+  const vq = versionQuery.trim().toLowerCase()
+  const filteredVersions = versions.filter((v) =>
+    !vq ||
+    [v.code, v.title, v.start_implementation_ay, v.cmo_series].some((x) =>
+      (x || '').toLowerCase().includes(vq),
+    ),
+  )
+  const detailsVersion = versions.find((v) => v.id === detailsVersionId) ?? null
+  const versionAyText = (v: Resource) =>
+    v.start_implementation_ay ||
+    (v.sy_start != null ? `${v.sy_start}–${v.sy_start + 1}` : '—')
+  const versionOwner = (v: Resource) =>
+    typeof v.created_by === 'object' && v.created_by?.full_name ? v.created_by.full_name : 'Not assigned'
 
   // Each program / academic-year combination is its own curriculum structure.
   // Drafts from other structures stay staged but are saved independently.
@@ -437,56 +444,7 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
     setSaving(false)
   }
 
-  const handleCreateVersion = async () => {
-    const code = newVersionCode.trim()
-    if (!code) { setNotice('Curriculum name is required.'); return }
-    if (resources.some((r) => (r.code || '').toUpperCase() === code.toUpperCase())) {
-      setNotice(`${code} already exists.`)
-      return
-    }
-    setCreatingVersion(true)
-    try {
-      const { data: auth } = await supabase!.auth.getUser()
-      const userId = auth.user?.id
-      if (!userId) throw new Error('You are not signed in.')
-      const ay = newVersionAy.trim()
-      const syStart = ay ? Number(ay.slice(0, 4)) || null : null
-      const created = await createResource(code, null, null, userId, syStart)
-      await updateResource(created.id, {
-        start_implementation_ay: ay || null,
-        cmo_series: newVersionCmo.trim() || null,
-        status: newVersionActive ? 'active' : 'inactive',
-      })
-      if (newVersionActive) {
-        for (const v of versions) {
-          if (v.id !== created.id && (v.status || 'active') !== 'inactive') {
-            await updateResource(v.id, { status: 'inactive' })
-          }
-        }
-        if (syStart != null) setYearStart(String(syStart))
-      }
-      await addActivityLog('curriculum.created', {
-        entity: 'resource',
-        entity_id: created.id,
-        label: `${code}${newVersionActive ? ' — set active' : ''}`,
-      })
-      const fresh = await fetchResources()
-      setResources(fresh.filter((x) => !x.status || x.status === 'active' || x.status === 'inactive'))
-      setNewVersionCode('')
-      setNewVersionAy('')
-      setNewVersionCmo('')
-      setNewVersionActive(false)
-      setShowNewVersion(false)
-      setNotice(`${code} added${newVersionActive ? ' and set as the active version.' : '.'}`)
-    } catch (e) {
-      setNotice('Failed to add the curriculum version: ' + (e instanceof Error ? e.message : String(e)))
-    } finally {
-      setCreatingVersion(false)
-    }
-  }
-
   const startEditVersion = (v: Resource) => {
-    setEditingVersionId(v.id)
     setVersionAy(v.start_implementation_ay ?? (v.sy_start != null ? `${v.sy_start}-${v.sy_start + 1}` : ''))
     setVersionCmo(v.cmo_series ?? '')
   }
@@ -505,7 +463,6 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
       })
       const fresh = await fetchResources()
       setResources(fresh.filter((x) => !x.status || x.status === 'active' || x.status === 'inactive'))
-      setEditingVersionId('')
       setNotice(`Details saved for ${v.code || v.title}.`)
     } catch (e) {
       setNotice('Failed to save version details: ' + (e instanceof Error ? e.message : String(e)))
@@ -528,7 +485,9 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
       })
       const fresh = await fetchResources()
       setResources(fresh.filter((x) => !x.status || x.status === 'active' || x.status === 'inactive'))
-      if (version.sy_start != null) setYearStart(String(version.sy_start))
+      const ay = version.start_implementation_ay || (version.sy_start != null ? String(version.sy_start) : '')
+      const startYear = ay ? Number(ay.slice(0, 4)) : NaN
+      if (!Number.isNaN(startYear)) setYearStart(String(startYear))
       setNotice(`${version.code || version.title} is now the active curriculum version.`)
     } catch (e) {
       setNotice('Failed to change the active version: ' + (e instanceof Error ? e.message : String(e)))
@@ -623,107 +582,81 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
       </div>
 
       <section className="curriculum26__versions no-print" aria-label="Curriculum versions">
-        <div className="curriculum26__versions-head">
-          <h4>Curriculum versions</h4>
-          <span>One active version per program · old versions stay for reference</span>
-          <button type="button" className="btn btn--ghost btn--sm curriculum26__versions-add"
-            onClick={() => setShowNewVersion((v) => !v)}>
-            {showNewVersion ? 'Close' : '+ Add version'}
-          </button>
-        </div>
-        {versions.length === 0 ? (
-          <p className="curriculum26__versions-empty">
-            No curriculum versions yet for this program. Upload a curriculum to add one.
-          </p>
-        ) : (
-          <ul>
-            {versions.map((v) => {
-              const active = v.status === 'active'
-              return (
-                <li key={v.id}>
-                  <span className={`curriculum26__version-dot${active ? ' is-active' : ''}`} />
-                  <div className="curriculum26__version-info">
-                    <span className="curriculum26__version-name">{v.code || v.title}</span>
-                    {(v.start_implementation_ay || v.cmo_series) && (
-                      <span className="curriculum26__version-meta">
-                        {v.start_implementation_ay && `Start Implementation AY ${v.start_implementation_ay}`}
-                        {v.start_implementation_ay && v.cmo_series && ' · '}
-                        {v.cmo_series}
-                      </span>
-                    )}
-                    {editingVersionId === v.id && (
-                      <div className="curriculum26__version-edit">
-                        <input className="input input--sm" value={versionAy} placeholder="AY 2020-2021" aria-label="Start implementation AY"
-                          onChange={(e) => setVersionAy(e.target.value)} />
-                        <input className="input input--sm" value={versionCmo} placeholder="CMO 25 series of 2015" aria-label="CMO series"
-                          onChange={(e) => setVersionCmo(e.target.value)} />
-                        <button type="button" className="btn btn--primary btn--sm" disabled={savingVersion}
-                          onClick={() => void handleSaveVersion(v)}>
-                          {savingVersion ? 'Saving…' : 'Save'}
-                        </button>
-                        <button type="button" className="btn btn--ghost btn--sm" onClick={() => setEditingVersionId('')}>
-                          Cancel
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                  <span className={`curriculum26__version-status${active ? ' is-active' : ''}`}>
-                    {active ? 'Active' : 'Inactive'}
-                  </span>
-                  <button type="button" className="btn btn--ghost btn--sm" onClick={() => startEditVersion(v)}>
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn--ghost btn--sm"
-                    disabled={active || busyVersionId !== ''}
-                    onClick={() => void handleSetActive(v)}
-                  >
-                    {active ? 'Current' : busyVersionId === v.id ? 'Setting…' : 'Set active'}
-                  </button>
-                </li>
-              )
-            })}
-          </ul>
-        )}
-
-        {showNewVersion && (
-          <div className="curriculum26__newversion">
-            <div className="curriculum26__newversion-grid">
-              <label className="field">
-                <span>Curriculum name</span>
-                <input className="input input--sm" value={newVersionCode}
-                  placeholder={`${programLabel?.code || 'BSIT'} 2026`}
-                  onChange={(e) => setNewVersionCode(e.target.value)} />
-              </label>
-              <label className="field">
-                <span>Start Implementation AY</span>
-                <input className="input input--sm" value={newVersionAy} placeholder="2020-2021"
-                  onChange={(e) => setNewVersionAy(e.target.value)} />
-              </label>
-              <label className="field">
-                <span>CMO series</span>
-                <input className="input input--sm" value={newVersionCmo} placeholder="CMO 25 series of 2015"
-                  onChange={(e) => setNewVersionCmo(e.target.value)} />
-              </label>
-              <label className="curriculum26__newtoggle">
-                <input type="checkbox" checked={newVersionActive}
-                  onChange={(e) => setNewVersionActive(e.target.checked)} />
-                <span className="curriculum26__switch" aria-hidden="true" />
-                Set as Active
-              </label>
-            </div>
-            <div className="curriculum26__newversion-actions">
-              <button type="button" className="btn btn--primary btn--sm" disabled={creatingVersion}
-                onClick={() => void handleCreateVersion()}>
-                {creatingVersion ? 'Adding…' : 'Add version'}
-              </button>
-              <button type="button" className="btn btn--ghost btn--sm" onClick={() => setShowNewVersion(false)}>
-                Cancel
-              </button>
-            </div>
+        <div className="curriculum26__versions-top">
+          <div>
+            <h4>{programLabel?.code || 'Program'} Curriculum Versions</h4>
+            <p>Only one version per program is active at a time in this prototype.</p>
           </div>
+          <label className="program-search" aria-label="Search curriculum">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="7"/><path d="M20 20L15.5 15.5"/></svg>
+            <input className="input input--sm" type="search" placeholder="Search curriculum..." value={versionQuery}
+              onChange={(e) => setVersionQuery(e.target.value)} />
+          </label>
+        </div>
+
+        {versions.length === 0 ? (
+          <p className="curriculum26__versions-empty">No curriculum versions found for this program.</p>
+        ) : (
+          <table className="curriculum26__versions-table">
+            <thead>
+              <tr>
+                <th>Curriculum</th>
+                <th>Academic Year</th>
+                <th>Owner / Coordinator</th>
+                <th>Status</th>
+                <th>Set Active</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredVersions.map((v) => {
+                const active = v.status === 'active'
+                return (
+                  <tr key={v.id}>
+                    <td>
+                      <strong>{v.code || v.title}</strong>
+                      <span className="curriculum26__version-sub">
+                        {v.description || programLabel?.name || 'BS Information Technology'}
+                      </span>
+                    </td>
+                    <td>{versionAyText(v)}</td>
+                    <td>{versionOwner(v)}</td>
+                    <td>
+                      <span className={`curriculum26__version-pill${active ? ' is-active' : ''}`}>
+                        <span className="curriculum26__version-dot" />{active ? 'Active' : 'Inactive'}
+                      </span>
+                    </td>
+                    <td>
+                      <label className="curriculum26__toggle-wrap">
+                        <input
+                          type="checkbox"
+                          checked={active}
+                          disabled={active || busyVersionId !== ''}
+                          aria-label={`Set ${v.code || v.title} active`}
+                          onChange={() => void handleSetActive(v)}
+                        />
+                        <span className="curriculum26__switch" aria-hidden="true" />
+                      </label>
+                    </td>
+                    <td>
+                      <button type="button" className="btn btn--ghost btn--sm"
+                        onClick={() => { setDetailsVersionId(v.id); startEditVersion(v) }}>
+                        Details
+                      </button>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
         )}
+        {filteredVersions.length === 0 && versions.length > 0 && (
+          <p className="curriculum26__versions-empty">No curriculum versions match your search.</p>
+        )}
+        <p className="curriculum26__versions-note">
+          <strong>How the status works:</strong> Active means this curriculum is the current implementation for its program.
+          Inactive versions remain available as historical records. Activating another version switches the current version.
+        </p>
       </section>
 
       {uploads.length > 0 && (
@@ -1001,6 +934,55 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
               .catch(() => {})
           }}
         />
+      )}
+
+      {detailsVersion && (
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="Curriculum version details">
+          <div className="modal" style={{ maxWidth: 520 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+              <div>
+                <h2 style={{ fontFamily: "'Manrope', sans-serif", fontSize: 19, margin: '0 0 4px' }}>
+                  {detailsVersion.code || detailsVersion.title}
+                </h2>
+                <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
+                  {detailsVersion.description || programLabel?.name || 'BS Information Technology'}
+                </p>
+              </div>
+              <button type="button" className="btn btn--ghost btn--sm" onClick={() => setDetailsVersionId('')} aria-label="Close">
+                ✕
+              </button>
+            </div>
+            <dl className="curriculum26__details-list">
+              <div><dt>Academic Year</dt><dd>{versionAyText(detailsVersion)}</dd></div>
+              <div><dt>Owner / Coordinator</dt><dd>{versionOwner(detailsVersion)}</dd></div>
+              <div>
+                <dt>Status</dt>
+                <dd>{detailsVersion.status === 'active' ? 'Active' : 'Inactive'}</dd>
+              </div>
+            </dl>
+            <div className="curriculum26__details-fields">
+              <label className="field">
+                <span>Start Implementation AY</span>
+                <input className="input input--sm" value={versionAy} placeholder="2020-2021"
+                  onChange={(e) => setVersionAy(e.target.value)} />
+              </label>
+              <label className="field">
+                <span>CMO series</span>
+                <input className="input input--sm" value={versionCmo} placeholder="CMO 25 series of 2015"
+                  onChange={(e) => setVersionCmo(e.target.value)} />
+              </label>
+            </div>
+            <div className="curriculum26__details-actions">
+              <button type="button" className="btn btn--primary btn--sm" disabled={savingVersion}
+                onClick={() => void handleSaveVersion(detailsVersion)}>
+                {savingVersion ? 'Saving…' : 'Save details'}
+              </button>
+              <button type="button" className="btn btn--ghost btn--sm" onClick={() => setDetailsVersionId('')}>
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   )

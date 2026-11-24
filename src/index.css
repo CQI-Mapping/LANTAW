@@ -10980,141 +10980,100 @@ html.lantaw-dark .g26-bulletlib__tile.active {
   background: var(--bg-panel);
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 10px 14px;
+  padding: 14px 16px;
   margin-bottom: 16px;
 }
 
-.curriculum26__versions-head {
+.curriculum26__versions-top {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
-  gap: 10px;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 12px;
 }
 
-.curriculum26__versions-head h4 {
-  margin: 0 0 6px;
-  font: 700 12px 'Manrope', 'Space Grotesk', sans-serif;
+.curriculum26__versions-top h4 {
+  margin: 0 0 3px;
+  font: 800 15px 'Manrope', 'Space Grotesk', sans-serif;
   color: var(--g700);
 }
 
-.curriculum26__versions-head span {
+.curriculum26__versions-top p {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.curriculum26__versions-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.curriculum26__versions-table th {
+  text-align: left;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border-strong);
+  color: var(--text-muted);
+  font: 700 9.5px 'DM Sans', 'Inter', sans-serif;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+}
+
+.curriculum26__versions-table td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.curriculum26__versions-table td strong {
+  display: block;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.curriculum26__version-sub {
+  display: block;
+  margin-top: 2px;
   font-size: 11px;
   color: var(--text-muted);
 }
 
-.curriculum26__versions ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+.curriculum26__version-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 20px;
+  background: #f0f1f3;
+  color: #5b6370;
+  font-size: 10.5px;
+  font-weight: 700;
 }
 
-.curriculum26__versions li {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 0;
-  border-top: 1px solid var(--border);
-  font-size: 12px;
+.curriculum26__version-pill.is-active {
+  background: #e7f7ec;
+  color: #15803d;
 }
 
 .curriculum26__version-dot {
-  width: 10px;
-  height: 10px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: #c9ced4;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+  background: #9aa2ad;
   flex-shrink: 0;
 }
 
-.curriculum26__version-dot.is-active {
+.curriculum26__version-pill.is-active .curriculum26__version-dot {
   background: #22c55e;
-  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.18);
 }
 
-.curriculum26__version-info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.curriculum26__version-name {
-  font-weight: 600;
-}
-
-.curriculum26__version-meta {
-  font-size: 10.5px;
-  color: var(--text-muted);
-}
-
-.curriculum26__version-edit {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  align-items: center;
-  margin-top: 4px;
-}
-
-.curriculum26__version-edit .input--sm {
-  width: 150px;
-}
-
-.curriculum26__version-status {
-  margin-left: auto;
-  font-size: 11.5px;
-  color: var(--text-muted);
-}
-
-.curriculum26__version-status.is-active {
-  color: #15803d;
-  font-weight: 700;
-}
-
-.curriculum26__versions-empty {
-  margin: 4px 0 0;
-  font-size: 11.5px;
-  color: var(--text-muted);
-}
-
-.curriculum26__versions-add {
-  margin-left: auto;
-}
-
-.curriculum26__newversion {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--border-strong);
-}
-
-.curriculum26__newversion-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(130px, 1fr)) auto;
-  gap: 10px;
-  align-items: end;
-}
-
-.curriculum26__newversion-grid .field {
-  margin: 0;
-}
-
-.curriculum26__newversion-actions {
-  display: flex;
-  gap: 8px;
-  margin-top: 10px;
-}
-
-.curriculum26__newtoggle {
+.curriculum26__toggle-wrap {
   display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 11.5px;
-  font-weight: 700;
-  color: var(--text);
   cursor: pointer;
-  white-space: nowrap;
 }
 
-.curriculum26__newtoggle input {
+.curriculum26__toggle-wrap input {
   position: absolute;
   opacity: 0;
   width: 1px;
@@ -11143,21 +11102,90 @@ html.lantaw-dark .g26-bulletlib__tile.active {
   transition: transform 0.15s;
 }
 
-.curriculum26__newtoggle input:checked + .curriculum26__switch {
+.curriculum26__toggle-wrap input:checked + .curriculum26__switch {
   background: #22c55e;
 }
 
-.curriculum26__newtoggle input:checked + .curriculum26__switch::after {
+.curriculum26__toggle-wrap input:checked + .curriculum26__switch::after {
   transform: translateX(14px);
 }
 
-.curriculum26__newtoggle input:focus-visible + .curriculum26__switch {
+.curriculum26__toggle-wrap input:disabled + .curriculum26__switch {
+  cursor: not-allowed;
+  opacity: 0.8;
+}
+
+.curriculum26__toggle-wrap input:focus-visible + .curriculum26__switch {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
 
+.curriculum26__versions-note {
+  margin: 12px 0 0;
+  padding: 9px 11px;
+  border-radius: 7px;
+  background: var(--g100);
+  color: var(--g700);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.curriculum26__versions-empty {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.curriculum26__details-list {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin: 16px 0;
+}
+
+.curriculum26__details-list div {
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 8px 10px;
+}
+
+.curriculum26__details-list dt {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-muted);
+}
+
+.curriculum26__details-list dd {
+  margin: 3px 0 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.curriculum26__details-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.curriculum26__details-fields .field {
+  margin: 0;
+}
+
+.curriculum26__details-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+}
+
 @media (max-width: 900px) {
-  .curriculum26__newversion-grid {
+  .curriculum26__versions-top {
+    flex-direction: column;
+  }
+  .curriculum26__details-list,
+  .curriculum26__details-fields {
     grid-template-columns: 1fr;
   }
 }
