@@ -1,15 +1,14 @@
-// Manager Curriculum Structure - the plan view from the reference design:
-// courses grouped by year level and term, with per-term totals, program and
-// academic-year filters, a search box, expand-all, and the evaluation line.
-// Keeps its data read-only here; the existing management panel below edits
-// curriculum records and the Course page creates subjects.
-import { Fragment, useEffect, useMemo, useState } from 'react'
+// Manager Curriculum Structure - the plan view: subjects of the Active
+// curriculum version shown as cards with their CLO record counts. Adds and
+// removals are staged until Save changes; uploads target the Active version.
+import { useEffect, useMemo, useState } from 'react'
 import Icon from '../../components/icons'
 import CurriculumPdfImport from '../../components/CurriculumPdfImport'
 import {
   fetchPrograms,
   fetchResources,
   fetchCourses,
+  fetchCourseLearningOutcomesStandalone,
   fetchCurriculumUploads,
   deleteCurriculumUpload,
   deleteCourse,
@@ -20,7 +19,9 @@ import {
   type Course,
   type Program,
   type Resource,
+  type CourseLearningOutcomeStandalone,
 } from '../../services/database'
+import { normalizeCode, cloMatchesSubject } from '../../utils/courseCodes'
 import { visiblePrograms } from '../../utils/programScope'
 
 interface Props {
@@ -31,19 +32,6 @@ interface Props {
 const relId = (v: string | { id: string } | null | undefined) =>
   v && typeof v === 'object' ? v.id : v || ''
 
-const TERMS: Array<{ label: string; year: number; sem: number }> = [
-  { label: 'First Year - First Semester', year: 1, sem: 1 },
-  { label: 'Second Semester', year: 1, sem: 2 },
-  { label: 'Second Year - First Semester', year: 2, sem: 1 },
-  { label: 'Second Semester', year: 2, sem: 2 },
-  { label: '3rd Year - 1st Semester', year: 3, sem: 1 },
-  { label: '3rd Year - 2nd Semester', year: 3, sem: 2 },
-  { label: '3rd Year Summer', year: 3, sem: 3 },
-  { label: '4th Year - 1st Semester', year: 4, sem: 1 },
-  { label: '4th Year - 2nd Semester', year: 4, sem: 2 },
-]
-
-const subjectOf = (code: string) => (code.match(/^[A-Za-z]+/) || [''])[0]
 const sameProgramOf = (c: Course, programId: string) =>
   (typeof c.program_id === 'object' ? c.program_id?.id : c.program_id) === programId
 
@@ -51,6 +39,8 @@ const yearLabel = (y: number) =>
   ['', 'First Year', 'Second Year', 'Third Year', 'Fourth Year'][y] || `Year ${y}`
 const semLabel = (s: number) =>
   s === 3 ? 'Midyear' : s === 2 ? 'Second Semester' : 'First Semester'
+const semShort = (s: number) =>
+  s === 3 ? 'Midyear' : s === 2 ? '2nd Sem' : '1st Sem'
 const termName = (y: number, s: number) => `${yearLabel(y)} — ${semLabel(s)}`
 
 /** A not-yet-saved subject. It lives only in component state until Save. */
@@ -83,21 +73,24 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
   const [programs, setPrograms] = useState<Program[]>([])
   const [resources, setResources] = useState<Resource[]>([])
   const [courses, setCourses] = useState<Course[]>([])
+  const [clos, setClos] = useState<CourseLearningOutcomeStandalone[]>([])
   const [programId, setProgramId] = useState('')
   const [yearStart, setYearStart] = useState('')
   // Academic Year follows the Active version until the manager explicitly
   // picks a year to inspect an older version.
   const [manualYearPick, setManualYearPick] = useState(false)
   const [query, setQuery] = useState('')
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [loading, setLoading] = useState(true)
   const [importOpen, setImportOpen] = useState(false)
   const [notice, setNotice] = useState('')
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [uploads, setUploads] = useState<CurriculumUpload[]>([])
   const [deletingUpload, setDeletingUpload] = useState('')
-  const [addingTerm, setAddingTerm] = useState<string | null>(null)
+  const [showAddCard, setShowAddCard] = useState(false)
+  const [newYear, setNewYear] = useState('1')
+  const [newSem, setNewSem] = useState('1')
   const [newSubject, setNewSubject] = useState({ code: '', title: '', lec: '0', lab: '0', units: '0', prereq: '' })
+  const [subjectDetail, setSubjectDetail] = useState<Course | DraftCourse | null>(null)
   // Draft edits are held here until the manager presses Save changes.
   const [pendingAdds, setPendingAdds] = useState<DraftCourse[]>([])
   const [pendingRemoves, setPendingRemoves] = useState<Course[]>([])
@@ -113,7 +106,12 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
 
   useEffect(() => {
     let cancelled = false
-    Promise.allSettled([fetchPrograms(), fetchResources(), fetchCourses()]).then(([p, r, c]) => {
+    Promise.allSettled([
+      fetchPrograms(),
+      fetchResources(),
+      fetchCourses(),
+      fetchCourseLearningOutcomesStandalone(),
+    ]).then(([p, r, c, clo]) => {
       if (cancelled) return
       const scopedPrograms = p.status === 'fulfilled' ? visiblePrograms(p.value, profile) : []
       setPrograms(scopedPrograms)
@@ -125,6 +123,7 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
           : []
       setResources(activeResources)
       setCourses(c.status === 'fulfilled' ? c.value : [])
+      setClos(clo.status === 'fulfilled' ? clo.value : [])
       setProgramId((prev) =>
         prev && scopedPrograms.some((x) => x.id === prev)
           ? prev
@@ -197,6 +196,23 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
     })
   }, [courses, resources, programId, programLabel?.code])
 
+  // CLO records are matched to subjects by code, the same rule the map uses.
+  const cloBySubject = useMemo(() => {
+    const map = new Map<string, CourseLearningOutcomeStandalone[]>()
+    const codes = [...new Set(courses.map((c) => normalizeCode(c.code)).filter(Boolean))]
+    for (const code of codes) {
+      map.set(
+        code,
+        clos.filter(
+          (clo) =>
+            (!clo.status || clo.status === 'active') &&
+            cloMatchesSubject(clo.course || '', code),
+        ),
+      )
+    }
+    return map
+  }, [clos, courses])
+
   const activeVersion = versions.find((v) => v.status === 'active') ?? null
 
   // Switching the Active version (or program) makes that version's plan current.
@@ -227,6 +243,9 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
     ),
   )
   const detailsVersion = versions.find((v) => v.id === detailsVersionId) ?? null
+  const subjectClos = subjectDetail
+    ? cloBySubject.get(normalizeCode(subjectDetail.code)) ?? []
+    : []
   const versionAyText = (v: Resource) =>
     v.start_implementation_ay ||
     (v.sy_start != null ? `${v.sy_start}–${v.sy_start + 1}` : '—')
@@ -266,29 +285,6 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
     })
   }, [courses, pendingAdds, pendingRemoves, programId, working, q])
 
-  const groups = useMemo(() => {
-    const list = TERMS.map((term) => ({
-      ...term,
-      label: term.year === 1 && term.sem === 1 ? `${yearLabel(term.year)} - ${semLabel(term.sem)}` : term.label,
-      rows: scopedRows
-        .filter((r) => Number(r.course.year_level) === term.year && Number(r.course.semester) === term.sem)
-        .sort((a, b) => String(a.course.code).localeCompare(String(b.course.code))),
-    }))
-    // Empty terms stay visible so a new structure has somewhere to add.
-    return list
-  }, [scopedRows])
-
-  const allCollapsed = collapsed.size > 0 && collapsed.size === groups.length
-  const toggleAll = () =>
-    setCollapsed(allCollapsed ? new Set() : new Set(groups.map((g) => g.label + g.year)))
-  const toggle = (key: string) =>
-    setCollapsed((prev) => {
-      const next = new Set(prev)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
-      return next
-    })
-
   const toggleSelected = (id: string) =>
     setSelectedIds((prev) => {
       const next = new Set(prev)
@@ -296,19 +292,6 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
       else next.add(id)
       return next
     })
-  const toggleTerm = (rows: PlanRow[]) => {
-    // Rows already staged for removal cannot be selected again.
-    const selectable = rows.filter((r) => r.change !== 'removed').map((r) => r.course.id)
-    setSelectedIds((prev) => {
-      const next = new Set(prev)
-      const allSelected = selectable.length > 0 && selectable.every((id) => next.has(id))
-      for (const id of selectable) {
-        if (allSelected) next.delete(id)
-        else next.add(id)
-      }
-      return next
-    })
-  }
 
   // Adds and removals are staged in component state; nothing reaches the
   // database until Save changes. Clicking a staged row's ✕ again undoes it.
@@ -377,7 +360,7 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
       },
     ])
     setNewSubject({ code: '', title: '', lec: '0', lab: '0', units: '0', prereq: '' })
-    setAddingTerm(null)
+    setShowAddCard(false)
     setNotice(`${code} staged for ${termName(term.year, term.sem)}. Click Save changes to apply.`)
   }
 
@@ -457,6 +440,9 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
         ? `Saved${where}: ${created} subject${created === 1 ? '' : 's'} added, ${removed} removed.`
         : `Saved${where} ${created} added and ${removed} removed. ${failed} change${failed === 1 ? '' : 's'} failed and remain staged — try again.`,
     )
+    // Saving closes the entry form so the next subject starts from empty inputs.
+    setNewSubject({ code: '', title: '', lec: '0', lab: '0', units: '0', prereq: '' })
+    setShowAddCard(false)
     setSaving(false)
   }
 
@@ -533,7 +519,7 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
       for (const id of ids) next.delete(id)
       return next
     })
-    setAddingTerm(null)
+    setShowAddCard(false)
     const where = scopeLabel ? ` for ${scopeLabel}` : ''
     setNotice(`${stagedHere} staged change${stagedHere === 1 ? '' : 's'}${where} discarded.`)
   }
@@ -727,7 +713,7 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
         <div className="curriculum26__plan-head">
           <div>
             <h3>Curriculum Plan</h3>
-            <p>Course listing by year level and term</p>
+            <p>Subjects of the active curriculum version</p>
           </div>
           <div className="curriculum26__plan-tools no-print">
             <input
@@ -738,8 +724,8 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
               placeholder="Search course code or description"
               aria-label="Search course code or description"
             />
-            <button type="button" className="btn btn--ghost btn--sm" onClick={toggleAll}>
-              {allCollapsed ? 'Expand all' : 'Collapse all'}
+            <button type="button" className="btn btn--ghost btn--sm" onClick={() => setShowAddCard((v) => !v)}>
+              {showAddCard ? 'Close form' : '+ Add subject'}
             </button>
             {selectedIds.size > 0 && (
               <>
@@ -754,6 +740,59 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
             )}
           </div>
         </div>
+
+        {showAddCard && (
+          <div className="curriculum26__newcard no-print">
+            <div className="curriculum26__newcard-grid">
+              <label className="field"><span>Code</span>
+                <input className="input input--sm" value={newSubject.code} placeholder="CODE" aria-label="New subject code"
+                  onChange={(e) => setNewSubject((s) => ({ ...s, code: e.target.value.toUpperCase() }))} />
+              </label>
+              <label className="field"><span>Descriptive title</span>
+                <input className="input input--sm" value={newSubject.title} placeholder="Descriptive title" aria-label="New subject title"
+                  onChange={(e) => setNewSubject((s) => ({ ...s, title: e.target.value }))} />
+              </label>
+              <label className="field"><span>Year</span>
+                <select className="input input--sm" value={newYear} onChange={(e) => setNewYear(e.target.value)}>
+                  {[1, 2, 3, 4].map((y) => <option key={y} value={y}>{yearLabel(y)}</option>)}
+                </select>
+              </label>
+              <label className="field"><span>Semester</span>
+                <select className="input input--sm" value={newSem} onChange={(e) => setNewSem(e.target.value)}>
+                  <option value="1">1st Semester</option>
+                  <option value="2">2nd Semester</option>
+                  <option value="3">Midyear</option>
+                </select>
+              </label>
+              <label className="field"><span>Lec</span>
+                <input className="input input--sm" type="number" value={newSubject.lec} aria-label="New subject lecture credits"
+                  onChange={(e) => setNewSubject((s) => ({ ...s, lec: e.target.value }))} />
+              </label>
+              <label className="field"><span>Lab</span>
+                <input className="input input--sm" type="number" value={newSubject.lab} aria-label="New subject laboratory credits"
+                  onChange={(e) => setNewSubject((s) => ({ ...s, lab: e.target.value }))} />
+              </label>
+              <label className="field"><span>Units</span>
+                <input className="input input--sm" type="number" value={newSubject.units} aria-label="New subject units"
+                  onChange={(e) => setNewSubject((s) => ({ ...s, units: e.target.value }))} />
+              </label>
+              <label className="field"><span>Pre-Req</span>
+                <input className="input input--sm" value={newSubject.prereq} placeholder="Pre-Req" aria-label="New subject prerequisite"
+                  onChange={(e) => setNewSubject((s) => ({ ...s, prereq: e.target.value }))} />
+              </label>
+            </div>
+            <div className="curriculum26__newcard-actions">
+              <button type="button" className="btn btn--primary btn--sm"
+                onClick={() => handleAddSubject({
+                  year: Number(newYear), sem: Number(newSem),
+                  label: termName(Number(newYear), Number(newSem)),
+                })}>
+                Stage add
+              </button>
+              <button type="button" className="btn btn--ghost btn--sm" onClick={() => setShowAddCard(false)}>Cancel</button>
+            </div>
+          </div>
+        )}
 
         {stagedHere > 0 && (
           <div className="curriculum26__draft no-print" role="status">
@@ -773,173 +812,54 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
 
         {loading ? (
           <p className="curriculum26__empty">Loading curriculum…</p>
-        ) : groups.length === 0 ? (
-          <p className="curriculum26__empty">
-            No courses found for this program and academic year.
-          </p>
+        ) : scopedRows.length === 0 ? (
+          <p className="curriculum26__empty">No subjects found for this curriculum version.</p>
         ) : (
-          <div className="curriculum26__grid">
-            {[1, 2, 3, 4].map((year) => {
-              const yearGroups = groups.filter((g) => g.year === year)
-              if (yearGroups.length === 0) return null
+          <div className="curriculum26__cards">
+            {scopedRows.map((row) => {
+              const c = row.course
+              const isAdded = row.change === 'added'
+              const isRemoved = row.change === 'removed'
+              const active = !('status' in c) || !c.status || c.status === 'active'
+              const cloCount = cloBySubject.get(normalizeCode(c.code))?.length ?? 0
+              const action = isRemoved
+                ? `Undo removal of ${c.code}`
+                : isAdded
+                  ? `Cancel adding ${c.code}`
+                  : `Stage ${c.code} for removal`
               return (
-                <Fragment key={year}>
-                  <h4 className="curriculum26__year">
-                    {year === 3
-                      ? 'THIRD YEAR'
-                      : year === 4
-                        ? 'FOURTH YEAR'
-                        : `${yearLabel(year).toUpperCase()}`}
-                  </h4>
-                  {yearGroups.map((g) => {
-                    const key = g.label + g.year
-                    const open = !collapsed.has(key)
-                    // Totals preview the saved result: staged additions count,
-                    // staged removals do not.
-                    const effective = g.rows.filter((r) => r.change !== 'removed')
-                    const totalLec = effective.reduce((s, r) => s + (Number(r.course.credit_lecture) || 0), 0)
-                    const totalLab = effective.reduce((s, r) => s + (Number(r.course.credit_laboratory) || 0), 0)
-                    const totalUnits = effective.reduce((s, r) => s + (Number(r.course.units) || 0), 0)
-                    return (
-                      <section key={key} className="curriculum26__term">
-                        <button
-                          type="button"
-                          className={`curriculum26__term-head${year >= 3 ? ' curriculum26__term-head--green' : ''}`}
-                          onClick={() => toggle(key)}
-                        >
-                          <span>{g.label}</span>
-                          <span className="curriculum26__term-count">
-                            {effective.length} course{effective.length === 1 ? '' : 's'}
-                          </span>
-                          <span
-                            className="curriculum26__add no-print"
-                            role="button"
-                            tabIndex={0}
-                            onClick={(e) => { e.stopPropagation(); setAddingTerm(addingTerm === key ? null : key) }}
-                            onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); setAddingTerm(addingTerm === key ? null : key) } }}
-                          >
-                            + Add subject
-                          </span>
-                        </button>
-                        {open && (
-                          <table className="curriculum26__table">
-                            <thead>
-                              <tr>
-                                <th>
-                                  <input
-                                    type="checkbox"
-                                    checked={effective.length > 0 && effective.every((r) => selectedIds.has(r.course.id))}
-                                    onChange={() => toggleTerm(g.rows)}
-                                    aria-label={`Select all subjects in ${g.label}`}
-                                  />
-                                </th>
-                                <th>FG</th>
-                                <th>SUBJ</th>
-                                <th>Code</th>
-                                <th>Descriptive Title</th>
-                                <th>Lec</th>
-                                <th>Lab</th>
-                                <th>Units</th>
-                                <th>Pre-Req</th>
-                                <th />
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {g.rows.map((row) => {
-                                const c = row.course
-                                const isAdded = row.change === 'added'
-                                const isRemoved = row.change === 'removed'
-                                const action = isRemoved
-                                  ? `Undo removal of ${c.code}`
-                                  : isAdded
-                                    ? `Cancel adding ${c.code}`
-                                    : `Stage ${c.code} for removal`
-                                return (
-                                  <tr
-                                    key={c.id}
-                                    className={
-                                      isRemoved
-                                        ? 'curriculum26__row--removed'
-                                        : isAdded
-                                          ? 'curriculum26__row--added'
-                                          : undefined
-                                    }
-                                  >
-                                    <td className="curriculum26__check-cell">
-                                      <input
-                                        type="checkbox"
-                                        disabled={isRemoved}
-                                        checked={selectedIds.has(c.id)}
-                                        onChange={() => toggleSelected(c.id)}
-                                        aria-label={`Select ${c.code} for removal`}
-                                      />
-                                    </td>
-                                    <td />
-                                    <td>{subjectOf(c.code)}</td>
-                                    <td className="curriculum26__code">
-                                      {c.code}
-                                      {isAdded && <span className="curriculum26__badge">new</span>}
-                                      {isRemoved && <span className="curriculum26__badge curriculum26__badge--remove">remove</span>}
-                                    </td>
-                                    <td>{c.title}</td>
-                                    <td>{c.credit_lecture}</td>
-                                    <td>{c.credit_laboratory}</td>
-                                    <td>{c.units}</td>
-                                    <td>{c.prerequisite || 'None'}</td>
-                                    <td className="curriculum26__remove-cell">
-                                      <button
-                                        type="button"
-                                        className="curriculum26__remove"
-                                        title={action}
-                                        aria-label={action}
-                                        disabled={saving}
-                                        onClick={() => stageRemove(c)}
-                                      >
-                                        {isRemoved ? '↺' : '✕'}
-                                      </button>
-                                    </td>
-                                  </tr>
-                                )
-                              })}
-                              {addingTerm === key && (
-                                <tr className="curriculum26__newrow">
-                                  <td colSpan={10}>
-                                    <div className="curriculum26__newfields">
-                                      <input className="input input--sm" value={newSubject.code} placeholder="CODE" aria-label="New subject code"
-                                        onChange={(e) => setNewSubject((s) => ({ ...s, code: e.target.value.toUpperCase() }))} />
-                                      <input className="input input--sm curriculum26__newtitle" value={newSubject.title} placeholder="Descriptive title" aria-label="New subject title"
-                                        onChange={(e) => setNewSubject((s) => ({ ...s, title: e.target.value }))} />
-                                      <input className="input input--sm" type="number" value={newSubject.lec} placeholder="Lec" aria-label="New subject lecture credits"
-                                        onChange={(e) => setNewSubject((s) => ({ ...s, lec: e.target.value }))} />
-                                      <input className="input input--sm" type="number" value={newSubject.lab} placeholder="Lab" aria-label="New subject laboratory credits"
-                                        onChange={(e) => setNewSubject((s) => ({ ...s, lab: e.target.value }))} />
-                                      <input className="input input--sm" type="number" value={newSubject.units} placeholder="Units" aria-label="New subject units"
-                                        onChange={(e) => setNewSubject((s) => ({ ...s, units: e.target.value }))} />
-                                      <input className="input input--sm" value={newSubject.prereq} placeholder="Pre-Req" aria-label="New subject prerequisite"
-                                        onChange={(e) => setNewSubject((s) => ({ ...s, prereq: e.target.value }))} />
-                                      <button type="button" className="btn btn--primary btn--sm"
-                                        onClick={() => handleAddSubject(g)}>
-                                        Stage add
-                                      </button>
-                                      <button type="button" className="btn btn--ghost btn--sm" onClick={() => setAddingTerm(null)}>Cancel</button>
-                                    </div>
-                                  </td>
-                                </tr>
-                              )}
-                              <tr className="curriculum26__total">
-                                <td colSpan={5}>TOTAL</td>
-                                <td>{totalLec}</td>
-                                <td>{totalLab}</td>
-                                <td>{totalUnits}</td>
-                                <td colSpan={2} />
-                              </tr>
-                            </tbody>
-                          </table>
-                        )}
-                      </section>
-                    )
-                  })}
-                </Fragment>
+                <article
+                  key={c.id}
+                  className={
+                    'curriculum26__card' +
+                    (isRemoved ? ' curriculum26__card--removed' : isAdded ? ' curriculum26__card--added' : '')
+                  }
+                >
+                  <label className="curriculum26__card-check no-print">
+                    <input type="checkbox" disabled={isRemoved} checked={selectedIds.has(c.id)}
+                      onChange={() => toggleSelected(c.id)} aria-label={`Select ${c.code} for removal`} />
+                  </label>
+                  <span className="curriculum26__card-code">{c.code}</span>
+                  <div className="curriculum26__card-body">
+                    <strong>{c.title}</strong>
+                    <span>
+                      {yearLabel(Number(c.year_level) || 0)} · {semShort(Number(c.semester) || 1)}
+                    </span>
+                  </div>
+                  <span className="curriculum26__card-clo">
+                    {cloCount} CLO record{cloCount === 1 ? '' : 's'}
+                  </span>
+                  <span className={`curriculum26__card-status${active ? ' is-active' : ''}`}>
+                    {active ? 'Active' : 'Inactive'}
+                  </span>
+                  {isAdded && <span className="curriculum26__badge">new</span>}
+                  {isRemoved && <span className="curriculum26__badge curriculum26__badge--remove">remove</span>}
+                  <button type="button" className="curriculum26__card-open"
+                    onClick={() => setSubjectDetail(c)} aria-label={`Open ${c.code} details`}>›</button>
+                  <button type="button" className="curriculum26__card-remove no-print"
+                    title={action} aria-label={action} disabled={saving}
+                    onClick={() => stageRemove(c)}>{isRemoved ? '↺' : '✕'}</button>
+                </article>
               )
             })}
           </div>
@@ -1014,6 +934,51 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
                 {savingVersion ? 'Saving…' : 'Save details'}
               </button>
               <button type="button" className="btn btn--ghost btn--sm" onClick={() => setDetailsVersionId('')}>
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {subjectDetail && (
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label={`${subjectDetail.code} details`}>
+          <div className="modal" style={{ maxWidth: 520 }}>
+            <div className="curriculum26__subject-head">
+              <span className="curriculum26__card-code">{subjectDetail.code}</span>
+              <div>
+                <h2 style={{ fontFamily: "'Manrope', sans-serif", fontSize: 19, margin: '0 0 3px' }}>
+                  {subjectDetail.title}
+                </h2>
+                <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
+                  {yearLabel(Number(subjectDetail.year_level) || 0)} · {semShort(Number(subjectDetail.semester) || 1)}
+                </p>
+              </div>
+              <button type="button" className="btn btn--ghost btn--sm" style={{ marginLeft: 'auto' }}
+                onClick={() => setSubjectDetail(null)} aria-label="Close">✕</button>
+            </div>
+            <dl className="curriculum26__details-list">
+              <div><dt>Lec</dt><dd>{subjectDetail.credit_lecture}</dd></div>
+              <div><dt>Lab</dt><dd>{subjectDetail.credit_laboratory}</dd></div>
+              <div><dt>Units</dt><dd>{subjectDetail.units}</dd></div>
+              <div><dt>Pre-Req</dt><dd>{subjectDetail.prerequisite || 'None'}</dd></div>
+            </dl>
+            <h4 className="curriculum26__subject-clo-title">CLO records ({subjectClos.length})</h4>
+            {subjectClos.length === 0 ? (
+              <p className="curriculum26__empty">No CLO records for this subject yet.</p>
+            ) : (
+              <ul className="curriculum26__subject-clo">
+                {subjectClos.map((clo) => (
+                  <li key={clo.id}><strong>{clo.code}</strong> — {clo.description || clo.title}</li>
+                ))}
+              </ul>
+            )}
+            <div className="curriculum26__details-actions">
+              <button type="button" className="btn btn--primary btn--sm"
+                onClick={() => { onNavigate?.('clo'); setSubjectDetail(null) }}>
+                Open CLO page
+              </button>
+              <button type="button" className="btn btn--ghost btn--sm" onClick={() => setSubjectDetail(null)}>
                 Close
               </button>
             </div>
