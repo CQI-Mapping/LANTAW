@@ -225,6 +225,8 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
 
   const activeVersion = versions.find((v) => v.status === 'active') ?? null
   const viewingVersion = resources.find((r) => r.id === viewingVersionId) ?? null
+  // With no Active version (and no View Plan override) there is no current plan.
+  const noActivePlan = !activeVersion && !viewingVersionId
 
   // Switching the Active version (or program) makes that version's plan current.
   useEffect(() => {
@@ -300,6 +302,7 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
       ...visibleAdds.map((d): PlanRow => ({ course: d, change: 'added' })),
     ]
     return rows.filter(({ course: c }) => {
+      if (noActivePlan) return false
       if (!inScope(c)) return false
       if ('status' in c && c.status && c.status !== 'active') return false
       if (!q) return true
@@ -307,7 +310,7 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
         (v || '').toLowerCase().includes(q),
       )
     })
-  }, [courses, pendingAdds, pendingRemoves, programId, working, q])
+  }, [courses, pendingAdds, pendingRemoves, programId, working, q, noActivePlan])
 
   const groups = useMemo(() => {
     const list = TERMS.map((term) => ({
@@ -841,6 +844,10 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
         ) : groups.length === 0 ? (
           <p className="curriculum26__empty">
             No courses found for this program and academic year.
+          </p>
+        ) : noActivePlan ? (
+          <p className="curriculum26__empty">
+            No active curriculum version — turn one on in Curriculum Versions to see its subjects.
           </p>
         ) : (
           <div className="curriculum26__grid">
