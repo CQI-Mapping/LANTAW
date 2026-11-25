@@ -10950,6 +10950,14 @@ html.lantaw-dark .g26-bulletlib__tile.active {
   color: #7a5b12;
 }
 
+.curriculum26__notice--view {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #eef4fb;
+  color: #1f4e79;
+}
+
 /* Draft add/remove edits stay in state until Save changes is pressed. */
 .curriculum26__draft {
   display: flex;
@@ -11073,56 +11081,26 @@ html.lantaw-dark .g26-bulletlib__tile.active {
   background: #22c55e;
 }
 
-.curriculum26__toggle-wrap {
-  display: inline-flex;
+.curriculum26__version-name-btn {
+  display: block;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: 700 12px 'DM Sans', 'Inter', sans-serif;
+  color: var(--text);
+  text-align: left;
   cursor: pointer;
 }
 
-.curriculum26__toggle-wrap input {
-  position: absolute;
-  opacity: 0;
-  width: 1px;
-  height: 1px;
+.curriculum26__version-name-btn:hover {
+  color: var(--primary);
+  text-decoration: underline;
 }
 
-.curriculum26__switch {
-  position: relative;
-  width: 32px;
-  height: 18px;
-  border-radius: 20px;
-  background: #c9ced4;
-  flex-shrink: 0;
-  transition: background 0.15s;
-}
-
-.curriculum26__switch::after {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: #ffffff;
-  transition: transform 0.15s;
-}
-
-.curriculum26__toggle-wrap input:checked + .curriculum26__switch {
-  background: #22c55e;
-}
-
-.curriculum26__toggle-wrap input:checked + .curriculum26__switch::after {
-  transform: translateX(14px);
-}
-
-.curriculum26__toggle-wrap input:disabled + .curriculum26__switch {
-  cursor: not-allowed;
-  opacity: 0.8;
-}
-
-.curriculum26__toggle-wrap input:focus-visible + .curriculum26__switch {
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
+.curriculum26__version-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .curriculum26__versions-note {

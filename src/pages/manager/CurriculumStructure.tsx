@@ -54,6 +54,11 @@ const semLabel = (s: number) =>
   s === 3 ? 'Midyear' : s === 2 ? 'Second Semester' : 'First Semester'
 const termName = (y: number, s: number) => `${yearLabel(y)} — ${semLabel(s)}`
 const ordinal = (n: number) => (n === 1 ? '1st' : n === 2 ? '2nd' : n === 3 ? '3rd' : `${n}th`)
+const versionStartYear = (v: Resource) => {
+  const ay = v.start_implementation_ay || (v.sy_start != null ? String(v.sy_start) : '')
+  const year = ay ? Number(ay.slice(0, 4)) : NaN
+  return Number.isNaN(year) ? null : year
+}
 
 /** A not-yet-saved subject. It lives only in component state until Save. */
 interface DraftCourse {
@@ -92,6 +97,8 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
   // Academic Year follows the Active version until the manager explicitly
   // picks a year to inspect an older version.
   const [manualYearPick, setManualYearPick] = useState(false)
+  // "View Plan" on a version shows its plan without changing which is Active.
+  const [viewingVersionId, setViewingVersionId] = useState('')
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [loading, setLoading] = useState(true)
@@ -217,18 +224,21 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
   }, [courses, resources, programId, programLabel?.code])
 
   const activeVersion = versions.find((v) => v.status === 'active') ?? null
+  const viewingVersion = resources.find((r) => r.id === viewingVersionId) ?? null
 
   // Switching the Active version (or program) makes that version's plan current.
   useEffect(() => {
     if (!activeVersion) return
     setManualYearPick(false)
-    const ay = activeVersion.start_implementation_ay ||
-      (activeVersion.sy_start != null ? String(activeVersion.sy_start) : '')
-    const startYear = ay ? Number(ay.slice(0, 4)) : NaN
-    setYearStart(Number.isNaN(startYear) ? '' : String(startYear))
+    setViewingVersionId('')
+    const startYear = versionStartYear(activeVersion)
+    setYearStart(startYear == null ? '' : String(startYear))
   }, [programId, activeVersion?.id])
 
   const working = useMemo(() => {
+    if (viewingVersionId) {
+      return resources.find((r) => r.id === viewingVersionId) ?? null
+    }
     if (!manualYearPick && activeVersion) return activeVersion
     return (
       resources.find((r) => {
@@ -236,7 +246,7 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
         return (!pid || pid === programId) && String(r.sy_start ?? '') === yearStart
       }) ?? null
     )
-  }, [resources, programId, yearStart, manualYearPick, activeVersion])
+  }, [resources, programId, yearStart, manualYearPick, activeVersion, viewingVersionId])
 
   const vq = versionQuery.trim().toLowerCase()
   const filteredVersions = versions.filter((v) =>
@@ -264,7 +274,7 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
     v.start_implementation_ay ||
     (v.sy_start != null ? `${v.sy_start}–${v.sy_start + 1}` : '—')
   const versionOwner = (v: Resource) =>
-    typeof v.created_by === 'object' && v.created_by?.full_name ? v.created_by.full_name : 'Not assigned'
+    typeof v.created_by === 'object' && v.created_by?.full_name ? v.created_by.full_name : 'Unassigned'
 
   // Each program / academic-year combination is its own curriculum structure.
   // Drafts from other structures stay staged but are saved independently.
@@ -493,6 +503,14 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
     setSaving(false)
   }
 
+  const handleViewPlan = (v: Resource) => {
+    setViewingVersionId(v.id)
+    setManualYearPick(true)
+    const startYear = versionStartYear(v)
+    setYearStart(startYear == null ? '' : String(startYear))
+    setNotice(`Viewing the plan for ${v.code || v.title}. The active version is unchanged.`)
+  }
+
   const startEditVersion = (v: Resource) => {
     setVersionAy(v.start_implementation_ay ?? (v.sy_start != null ? `${v.sy_start}-${v.sy_start + 1}` : ''))
     setVersionCmo(v.cmo_series ?? '')
@@ -543,9 +561,8 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
           entity_id: version.id,
           label: `${version.code || version.title} — active for ${programLabel?.code || 'the program'}`,
         })
-        const ay = version.start_implementation_ay || (version.sy_start != null ? String(version.sy_start) : '')
-        const startYear = ay ? Number(ay.slice(0, 4)) : NaN
-        if (!Number.isNaN(startYear)) setYearStart(String(startYear))
+        const startYear = versionStartYear(version)
+        if (startYear != null) setYearStart(String(startYear))
         setNotice(`${version.code || version.title} is now the active curriculum version.`)
       }
       const fresh = await fetchResources()
@@ -609,7 +626,16 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
       {notice && <p className="curriculum26__notice" role="status">{notice}</p>}
       {versions.length > 0 && !activeVersion && (
         <p className="curriculum26__notice curriculum26__notice--warn">
-          No active curriculum version. Turn one on in Curriculum Versions to make it the current plan.
+          No active curriculum version. Set one active in Curriculum Versions to make it the current plan.
+        </p>
+      )}
+      {viewingVersion && viewingVersion.id !== activeVersion?.id && (
+        <p className="curriculum26__notice curriculum26__notice--view">
+          Viewing {viewingVersion.code || viewingVersion.title} (Inactive) · Active version:{' '}
+          {activeVersion?.code || activeVersion?.title || 'none'}{' '}
+          <button type="button" className="btn btn--ghost btn--sm" onClick={() => setViewingVersionId('')}>
+            Back to active plan
+          </button>
         </p>
       )}
 
@@ -628,7 +654,11 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
         <label className="field">
           <span>Academic Year</span>
           <select className="input input--sm" value={yearStart}
-            onChange={(e) => { setYearStart(e.target.value); setManualYearPick(true) }}>
+            onChange={(e) => {
+              setYearStart(e.target.value)
+              setManualYearPick(true)
+              setViewingVersionId('')
+            }}>
             <option value="">All years</option>
             {years.map((y) => (
               <option key={y} value={String(y)}>
@@ -669,10 +699,9 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
               <tr>
                 <th>Curriculum</th>
                 <th>Academic Year</th>
-                <th>Owner / Coordinator</th>
+                <th>Coordinator</th>
                 <th>Status</th>
-                <th>Set Active</th>
-                <th>Action</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -681,7 +710,10 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
                 return (
                   <tr key={v.id}>
                     <td>
-                      <strong>{v.code || v.title}</strong>
+                      <button type="button" className="curriculum26__version-name-btn"
+                        onClick={() => { setDetailsVersionId(v.id); startEditVersion(v) }}>
+                        {v.code || v.title}
+                      </button>
                       <span className="curriculum26__version-sub">
                         {v.description || programLabel?.name || 'BS Information Technology'}
                       </span>
@@ -694,22 +726,16 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
                       </span>
                     </td>
                     <td>
-                      <label className="curriculum26__toggle-wrap">
-                        <input
-                          type="checkbox"
-                          checked={active}
-                          disabled={busyVersionId !== ''}
-                          aria-label={`${active ? 'Turn off' : 'Turn on'} ${v.code || v.title}`}
-                          onChange={() => void handleToggleVersion(v)}
-                        />
-                        <span className="curriculum26__switch" aria-hidden="true" />
-                      </label>
-                    </td>
-                    <td>
-                      <button type="button" className="btn btn--ghost btn--sm"
-                        onClick={() => { setDetailsVersionId(v.id); startEditVersion(v) }}>
-                        Details
-                      </button>
+                      <div className="curriculum26__version-actions">
+                        <button type="button" className="btn btn--ghost btn--sm"
+                          disabled={active || busyVersionId !== ''}
+                          onClick={() => void handleToggleVersion(v)}>
+                          {active ? 'Current' : 'Set Active'}
+                        </button>
+                        <button type="button" className="btn btn--ghost btn--sm" onClick={() => handleViewPlan(v)}>
+                          View Plan
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 )
