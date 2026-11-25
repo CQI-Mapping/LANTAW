@@ -727,10 +727,17 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
                     </td>
                     <td>
                       <div className="curriculum26__version-actions">
-                        <button type="button" className="btn btn--ghost btn--sm"
-                          disabled={active || busyVersionId !== ''}
-                          onClick={() => void handleToggleVersion(v)}>
-                          {active ? 'Current' : 'Set Active'}
+                        <button
+                          type="button"
+                          className={`btn btn--sm ${active ? 'btn--primary' : 'btn--ghost'}`}
+                          disabled={busyVersionId !== ''}
+                          title={active ? 'Turn off this version' : `Set ${v.code || v.title} active`}
+                          aria-label={active ? `Turn off ${v.code || v.title}` : `Set ${v.code || v.title} active`}
+                          onClick={() => void handleToggleVersion(v)}
+                        >
+                          {active
+                            ? busyVersionId === v.id ? 'Turning off…' : 'Current'
+                            : busyVersionId === v.id ? 'Setting…' : 'Set Active'}
                         </button>
                         <button type="button" className="btn btn--ghost btn--sm" onClick={() => handleViewPlan(v)}>
                           View Plan
