@@ -15,6 +15,8 @@ import {
   deleteCurriculumUpload,
   deleteCourse,
   createCourse,
+  createResource,
+  updateCourse,
   updateResource,
   addActivityLog,
   type CurriculumUpload,
@@ -23,6 +25,8 @@ import {
   type Resource,
 } from '../../services/database'
 import { visiblePrograms } from '../../utils/programScope'
+import { philippineNow } from '../../utils/clock'
+import { supabase } from '../../utils/supabaseClient'
 
 interface Props {
   profile?: { role?: string | null; program_id?: string | null } | null
@@ -119,6 +123,10 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
   const [savingVersion, setSavingVersion] = useState(false)
   const [versionQuery, setVersionQuery] = useState('')
   const [detailsVersionId, setDetailsVersionId] = useState('')
+  // The version an upload writes into. Prepared when the dialog opens, since
+  // a program may have no version yet — imported subjects need one to show up.
+  const [importVersionId, setImportVersionId] = useState('')
+  const [preparingImport, setPreparingImport] = useState(false)
 
   const myProgramId = profile?.program_id ?? null
 
@@ -514,6 +522,77 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
     setNotice(`Viewing the plan for ${v.code || v.title}. The active version is unchanged.`)
   }
 
+  const refreshVersions = async () => {
+    const fresh = await fetchResources()
+    const list = fresh.filter((x) => !x.status || x.status === 'active' || x.status === 'inactive')
+    setResources(list)
+    return list
+  }
+
+  // An upload needs a version to write into: the plan only shows subjects
+  // attached to one. Prepare it before opening the dialog, creating and
+  // activating a version when the program has none yet.
+  const handleOpenImport = async () => {
+    if (!programId) { setNotice('Select a program before uploading a curriculum.'); return }
+    setPreparingImport(true)
+    try {
+      let target = activeVersion?.id ?? versions[0]?.id ?? ''
+      if (!target && !supabase) throw new Error('Supabase is not configured.')
+      if (!target) {
+        const { data: auth, error: authError } = await supabase!.auth.getUser()
+        if (authError) throw authError
+        const userId = auth.user?.id
+        if (!userId) throw new Error('You are not signed in.')
+        const startYear = philippineNow(new Date()).getFullYear()
+        const ay = `${startYear}-${startYear + 1}`
+        const code = `${programLabel?.code || 'CURRICULUM'} ${ay}`
+        const created = await createResource(code, programLabel?.name ?? null, null, userId, startYear)
+        await updateResource(created.id, { status: 'active', start_implementation_ay: ay })
+        target = created.id
+        setYearStart(String(startYear))
+        setManualYearPick(false)
+        setViewingVersionId('')
+        setNotice(`${code} created and set active — uploaded subjects will appear in this plan.`)
+        await addActivityLog('curriculum.created', {
+          entity: 'resource',
+          entity_id: created.id,
+          label: `${code} — created for curriculum PDF import`,
+        }).catch(() => {})
+      } else if (!activeVersion) {
+        // Versions exist but none is active: activate the import target so
+        // the imported subjects aren't hidden behind "no active plan".
+        await updateResource(target, { status: 'active' })
+        setViewingVersionId('')
+        setNotice(
+          `${resources.find((r) => r.id === target)?.code || 'Curriculum version'} set active for the import.`,
+        )
+      }
+      // Subjects imported earlier with no version are invisible to the plan.
+      // Adopt them into the target version before the new import runs.
+      const all = await fetchCourses().catch(() => courses)
+      let adopted = 0
+      for (const c of all) {
+        if (relId(c.program_id) === programId && !relId(c.curriculum_id)) {
+          await updateCourse(c.id, { curriculum_id: target })
+          adopted++
+        }
+      }
+      if (adopted > 0) {
+        setNotice((prev) =>
+          `${prev} ${adopted} previously imported subject${adopted === 1 ? '' : 's'} added to the version.`,
+        )
+        setCourses(await fetchCourses().catch(() => all))
+      }
+      await refreshVersions()
+      setImportVersionId(target)
+      setImportOpen(true)
+    } catch (e) {
+      setNotice('Could not prepare the curriculum for import: ' + (e instanceof Error ? e.message : String(e)))
+    } finally {
+      setPreparingImport(false)
+    }
+  }
+
   const startEditVersion = (v: Resource) => {
     setVersionAy(v.start_implementation_ay ?? (v.sy_start != null ? `${v.sy_start}-${v.sy_start + 1}` : ''))
     setVersionCmo(v.cmo_series ?? '')
@@ -605,8 +684,8 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
           <p>View and maintain courses by year level and semester.</p>
         </div>
         <div className="curriculum26__hero-actions">
-          <button type="button" className="btn btn--ghost btn--sm" onClick={() => setImportOpen(true)}>
-            <Icon name="doc" size={13} /> Upload curriculum
+          <button type="button" className="btn btn--ghost btn--sm" onClick={() => void handleOpenImport()} disabled={preparingImport}>
+            <Icon name="doc" size={13} /> {preparingImport ? 'Preparing…' : 'Upload curriculum'}
           </button>
           <button type="button" className="btn btn--ghost btn--sm" onClick={() => window.print()}>
             <Icon name="print" size={13} /> Print curriculum
@@ -1022,9 +1101,14 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
         <CurriculumPdfImport
           programId={programId}
           programCode={programLabel?.code ?? undefined}
-          curriculumId={activeVersion?.id ?? working?.id ?? ''}
+          curriculumId={importVersionId}
           curriculumLabel={
-            activeVersion?.code || activeVersion?.title || working?.title || working?.code || undefined
+            resources.find((r) => r.id === importVersionId)?.code ||
+            activeVersion?.code ||
+            activeVersion?.title ||
+            working?.title ||
+            working?.code ||
+            undefined
           }
           courses={courses}
           onClose={() => setImportOpen(false)}
