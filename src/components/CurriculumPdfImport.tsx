@@ -33,14 +33,17 @@ export default function CurriculumPdfImport({
   const [error, setError] = useState('')
   const [result, setResult] = useState<{ created: number; skipped: number } | null>(null)
 
-  const existingCodes = useMemo(
+  // The same code can legitimately appear in two terms of one program —
+  // the checklist uses IT44 for both 4th year 1st sem and 4th year 2nd sem
+  // (OJT). Key existing rows by code + year + semester, not code alone.
+  const existingKeys = useMemo(
     () =>
       new Set(
         courses
           .filter((c) =>
             typeof c.program_id === 'object' ? c.program_id.id === programId : c.program_id === programId,
           )
-          .map((c) => c.code.toUpperCase()),
+          .map((c) => `${c.code.trim().toUpperCase()}|${c.year_level}|${c.semester}`),
       ),
     [courses, programId],
   )
@@ -52,7 +55,7 @@ export default function CurriculumPdfImport({
     let skipped = 0
     try {
       for (const row of parsed) {
-        if (existingCodes.has(row.code.toUpperCase())) {
+        if (existingKeys.has(`${row.code.trim().toUpperCase()}|${row.year}|${row.semester}`)) {
           skipped++
           continue
         }
@@ -62,7 +65,9 @@ export default function CurriculumPdfImport({
           code: row.code.toUpperCase(),
           title: row.title,
           units: row.units,
-          credit_lecture: row.units,
+          // Credit columns cap at 3 in the schema; OJT carries 9 units but
+          // can't be written as 9 lecture credits.
+          credit_lecture: Math.min(row.units, 3),
           credit_laboratory: 0,
           prerequisite: row.prereq,
           year_level: row.year,

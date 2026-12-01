@@ -101,8 +101,6 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
   // Academic Year follows the Active version until the manager explicitly
   // picks a year to inspect an older version.
   const [manualYearPick, setManualYearPick] = useState(false)
-  // "View Plan" on a version shows its plan without changing which is Active.
-  const [viewingVersionId, setViewingVersionId] = useState('')
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [loading, setLoading] = useState(true)
@@ -232,23 +230,18 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
   }, [courses, resources, programId, programLabel?.code])
 
   const activeVersion = versions.find((v) => v.status === 'active') ?? null
-  const viewingVersion = resources.find((r) => r.id === viewingVersionId) ?? null
-  // With no Active version (and no View Plan override) there is no current plan.
-  const noActivePlan = !activeVersion && !viewingVersionId
+  // With no Active version there is no current plan.
+  const noActivePlan = !activeVersion
 
   // Switching the Active version (or program) makes that version's plan current.
   useEffect(() => {
     if (!activeVersion) return
     setManualYearPick(false)
-    setViewingVersionId('')
     const startYear = versionStartYear(activeVersion)
     setYearStart(startYear == null ? '' : String(startYear))
   }, [programId, activeVersion?.id])
 
   const working = useMemo(() => {
-    if (viewingVersionId) {
-      return resources.find((r) => r.id === viewingVersionId) ?? null
-    }
     if (!manualYearPick && activeVersion) return activeVersion
     return (
       resources.find((r) => {
@@ -256,7 +249,7 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
         return (!pid || pid === programId) && String(r.sy_start ?? '') === yearStart
       }) ?? null
     )
-  }, [resources, programId, yearStart, manualYearPick, activeVersion, viewingVersionId])
+  }, [resources, programId, yearStart, manualYearPick, activeVersion])
 
   const vq = versionQuery.trim().toLowerCase()
   const filteredVersions = versions.filter((v) =>
@@ -514,14 +507,6 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
     setSaving(false)
   }
 
-  const handleViewPlan = (v: Resource) => {
-    setViewingVersionId(v.id)
-    setManualYearPick(true)
-    const startYear = versionStartYear(v)
-    setYearStart(startYear == null ? '' : String(startYear))
-    setNotice(`Viewing the plan for ${v.code || v.title}. The active version is unchanged.`)
-  }
-
   const refreshVersions = async () => {
     const fresh = await fetchResources()
     const list = fresh.filter((x) => !x.status || x.status === 'active' || x.status === 'inactive')
@@ -551,7 +536,6 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
         target = created.id
         setYearStart(String(startYear))
         setManualYearPick(false)
-        setViewingVersionId('')
         setNotice(`${code} created and set active — uploaded subjects will appear in this plan.`)
         await addActivityLog('curriculum.created', {
           entity: 'resource',
@@ -562,7 +546,6 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
         // Versions exist but none is active: activate the import target so
         // the imported subjects aren't hidden behind "no active plan".
         await updateResource(target, { status: 'active' })
-        setViewingVersionId('')
         setNotice(
           `${resources.find((r) => r.id === target)?.code || 'Curriculum version'} set active for the import.`,
         )
@@ -711,16 +694,6 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
           No active curriculum version. Set one active in Curriculum Versions to make it the current plan.
         </p>
       )}
-      {viewingVersion && viewingVersion.id !== activeVersion?.id && (
-        <p className="curriculum26__notice curriculum26__notice--view">
-          Viewing {viewingVersion.code || viewingVersion.title} (Inactive) · Active version:{' '}
-          {activeVersion?.code || activeVersion?.title || 'none'}{' '}
-          <button type="button" className="btn btn--ghost btn--sm" onClick={() => setViewingVersionId('')}>
-            Back to active plan
-          </button>
-        </p>
-      )}
-
       <div className="curriculum26__filters">
         <label className="field">
           <span>Program</span>
@@ -739,7 +712,6 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
             onChange={(e) => {
               setYearStart(e.target.value)
               setManualYearPick(true)
-              setViewingVersionId('')
             }}>
             <option value="">All years</option>
             {years.map((y) => (
@@ -820,9 +792,6 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
                           />
                           <span className="curriculum26__switch" aria-hidden="true" />
                         </label>
-                        <button type="button" className="btn btn--ghost btn--sm" onClick={() => handleViewPlan(v)}>
-                          View Plan
-                        </button>
                       </div>
                     </td>
                   </tr>

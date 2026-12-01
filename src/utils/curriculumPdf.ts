@@ -58,19 +58,25 @@ async function extractLines(file: File | ArrayBuffer): Promise<TextItem[][]> {
   for (let p = 1; p <= doc.numPages; p++) {
     const page = await doc.getPage(p)
     const content = await page.getTextContent()
-    let lastY: number | null = null
-    let current: TextItem[] = []
+    // A row's cells are not guaranteed to be emitted in reading order: the
+    // fourth-year second-semester row in the ICS checklist puts its units,
+    // prerequisite fragments, code and title in separate, out-of-order runs.
+    // Sort by visual position first so a row's cells land on one line.
+    const items: TextItem[] = []
     for (const item of content.items) {
       if (!('str' in item) || !item.str.trim()) continue
-      const x = item.transform[4]
-      const y = Math.round(item.transform[5])
-      if (lastY === null || Math.abs(y - lastY) > 3) {
+      items.push({ str: item.str, x: item.transform[4], y: Math.round(item.transform[5]) })
+    }
+    items.sort((a, b) => b.y - a.y || a.x - b.x)
+    let lastY: number | null = null
+    let current: TextItem[] = []
+    for (const item of items) {
+      if (lastY === null || Math.abs(item.y - lastY) > 3) {
         if (current.length) lines.push(current)
         current = []
-        lastY = y
+        lastY = item.y
       }
-      current.push({ str: item.str, x, y })
-      lastY = y
+      current.push(item)
     }
     if (current.length) lines.push(current)
   }
@@ -93,15 +99,32 @@ const YEAR_OF: Record<string, number> = {
  *  token past the right table's x offset does too (right-only rows carry
  *  no separator). */
 function splitLine(items: TextItem[]): [string[], string[]] {
-  const left: string[] = []
-  const right: string[] = []
+  const left: TextItem[] = []
+  const right: TextItem[] = []
   for (const item of items) {
     const s = item.str.trim()
     if (!s || s === SEPARATOR) continue
-    if (item.x >= RIGHT_TABLE_X) right.push(s)
-    else left.push(s)
+    if (item.x >= RIGHT_TABLE_X) right.push(item)
+    else left.push(item)
   }
-  return [left, right]
+  // A row's cells can be emitted out of order (the fourth-year OJT row puts
+  // its units before its code), and a wrapped title token can sit in the
+  // units column. Order by column role instead of raw x: code, title, units,
+  // prerequisite — each role keeping the text-layer's own token order.
+  const order = (half: TextItem[]) => {
+    const isRight = half[0]?.x >= RIGHT_TABLE_X
+    const rank = (item: TextItem) => {
+      if (isRight ? item.x < 400 : item.x < 120) return 0 // CODE column
+      if (isRight ? item.x >= 518 : item.x >= 240) return 3 // Pre-Req column
+      if (NUMBER_RE.test(item.str)) return 2 // Units
+      return 1 // Course Description (including wrapped continuation tokens)
+    }
+    return half
+      .map((item, i) => ({ item, i }))
+      .sort((a, b) => rank(a.item) - rank(b.item) || a.i - b.i)
+      .map(({ item }) => item.str.trim())
+  }
+  return [order(left), order(right)]
 }
 
 /** Read one half-line's tokens as a subject: code first, title tokens until
@@ -137,14 +160,21 @@ export async function parseCurriculumPdf(file: File | ArrayBuffer): Promise<Pars
   let year = 0
   let semester = 1
   let midyear = false
+  // The OJT row prints its prerequisite in three text runs drawn above,
+  // level with and below its cells. Carry those fragments around the row.
+  let prereqBefore: string[] = []
+  let lastRight: ParsedCurriculumSubject | null = null
 
-  const push = (tokens: string[], sem: number) => {
+  const push = (tokens: string[], sem: number, lead: string[] = []) => {
     const subject = readSubject(tokens)
-    if (!subject || !year) return
+    if (!subject || !year) return null
     const key = `${subject.code}|${year}|${sem}`
-    if (seen.has(key)) return
+    if (seen.has(key)) return null
     seen.add(key)
-    out.push({ ...subject, year, semester: sem })
+    const prereq = [...lead, subject.prereq].filter(Boolean).join(' ').trim()
+    const row = { ...subject, prereq, year, semester: sem }
+    out.push(row)
+    return row
   }
 
   for (const lineItems of lines) {
@@ -156,6 +186,8 @@ export async function parseCurriculumPdf(file: File | ArrayBuffer): Promise<Pars
       year = YEAR_OF[words.find((w) => w in YEAR_OF) ?? ''] ?? year
       midyear = words.includes('midyear')
       semester = midyear ? 3 : 1
+      prereqBefore = []
+      lastRight = null
       continue
     }
     // A fresh header row belongs to the section's left table — the right
@@ -164,7 +196,18 @@ export async function parseCurriculumPdf(file: File | ArrayBuffer): Promise<Pars
     // The side decides the semester: left table = the section's first
     // semester; right table = the second (the midyear has no second half).
     push(left, semester)
-    if (right.length) push(right, midyear ? 3 : semester + 1)
+    if (right.length) {
+      const added = push(right, midyear ? 3 : semester + 1, prereqBefore)
+      prereqBefore = []
+      if (added) lastRight = added
+      else if (lastRight && year) {
+        // A prerequisite-only line below the row continues its text.
+        const extra = right.join(' ').trim()
+        if (extra) lastRight.prereq = [lastRight.prereq, extra].filter(Boolean).join(' ')
+      } else {
+        prereqBefore.push(...right)
+      }
+    }
   }
   return out.sort(
     (a, b) =>
