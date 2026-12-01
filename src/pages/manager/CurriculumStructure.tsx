@@ -1046,7 +1046,7 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
 
       {detailsVersion && (
         <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="Curriculum version details">
-          <div className="modal" style={{ maxWidth: 520 }}>
+          <div className="modal curriculum26__version-modal" style={{ maxWidth: 520 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
               <div>
                 <h2 style={{ fontFamily: "'Manrope', sans-serif", fontSize: 19, margin: '0 0 4px' }}>

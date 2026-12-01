@@ -11183,6 +11183,13 @@ html.lantaw-dark .g26-bulletlib__tile.active {
   color: var(--text-muted);
 }
 
+/* The version-details dialog uses a bare .modal (no modal__header/body/
+   footer), so it needs its own insets: without them the title and the last
+   detail card sit flush against — and clip at — the modal's edges. */
+.curriculum26__version-modal {
+  padding: 20px 22px 22px;
+}
+
 .curriculum26__details-list {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -11303,6 +11310,9 @@ html.lantaw-dark .g26-bulletlib__tile.active {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
+  /* The subject list above scrolls on its own; keep its scrollbar clear of
+     the form labels that follow it. */
+  margin-top: 16px;
 }
 
 .curriculum26__details-fields .field {
