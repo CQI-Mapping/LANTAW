@@ -811,6 +811,12 @@ code {
 /* ---- Dashboard 2026 Premium ---- */
 
 .dashboard--2026 {
+  /* MapBrief is embedded on the admin and manager dashboards too. It reads
+     these tokens for its panels and table band — without them the mapping
+     table's sticky header has no background and scrolled rows show through. */
+  --reports-gap: 14px;
+  --reports-radius: 12px;
+  --reports-band: #f8fafc;
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -5615,7 +5621,9 @@ button.reports-panel__more:hover {
 }
 
 .reports-panel .table thead th {
-  background: var(--reports-band);
+  /* Fallback matters: the pinned header must stay opaque even if MapBrief is
+     mounted under a host that forgot to declare the report tokens. */
+  background: var(--reports-band, #f8fafc);
   color: var(--text-muted);
   font-size: 10px;
   font-weight: 700;
@@ -5682,7 +5690,8 @@ button.reports-panel__more:hover {
 .reports-scroll thead th {
   position: sticky;
   top: 0;
-  z-index: 1;
+  z-index: 2;
+  background-clip: padding-box;
 }
 
 /* ---- dashboard map preview (components/MapPreview.tsx) ---- */
