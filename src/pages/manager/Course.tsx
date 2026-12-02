@@ -274,15 +274,28 @@ export default function ManagerCourse({ profile }: CourseProps) {
 
   const isActive = (c: Course) => !c.status || c.status === 'active'
   const q = query.trim().toLowerCase()
+  // A subject belongs to a curriculum version. Only versions that are Active
+  // are visible here, matching the Curriculum Plan: an Inactive version's
+  // subjects stay in the database, but disappear from this catalog.
+  const codeOf = programs.find((p) => p.id === programId)?.code?.toUpperCase() || ''
+  const activeVersionIds = new Set(
+    curriculums
+      .filter((r) => r.status === 'active' && (!codeOf || String(r.code || r.title || '').toUpperCase().startsWith(codeOf)))
+      .map((r) => r.id),
+  )
+  const inActiveVersion = (c: Course) => {
+    const id = c.curriculum_id
+    return activeVersionIds.has(typeof id === 'object' ? id?.id ?? '' : id ?? '')
+  }
   const visible = courses.filter((c) =>
     typeof c.program_id === 'object' ? c.program_id.id === programId : c.program_id === programId,
-  ).filter((c) => (archived ? !isActive(c) : isActive(c))).filter(
+  ).filter((c) => (archived ? !isActive(c) : isActive(c))).filter(inActiveVersion).filter(
     (c) => !q || [c.code, c.title, c.prerequisite, c.corequisite, c.description, instructorLabelOf(c.instructor_id)].some((v) => (v || '').toLowerCase().includes(q)),
   )
 
   const archivedCount = courses.filter(
     (c) =>
-      !isActive(c) &&
+      !isActive(c) && inActiveVersion(c) &&
       (typeof c.program_id === 'object' ? c.program_id.id === programId : c.program_id === programId),
   ).length
 
@@ -317,12 +330,12 @@ export default function ManagerCourse({ profile }: CourseProps) {
   // more, and each card can drop the assignment. Counts stay on the current
   // program's active subjects so a pill always answers "how many here".
   const unassignedCount = courses.filter(
-    (c) => sameProgram(c) && isActive(c) && !instructorIdOf(c.instructor_id),
+    (c) => sameProgram(c) && isActive(c) && inActiveVersion(c) && !instructorIdOf(c.instructor_id),
   ).length
   // The Total card answers "how many subjects in THIS program", not
   // "how many in the whole database" — the other program's courses are
   // loaded for admin/mapping but never shown to a scoped manager.
-  const programTotal = courses.filter(sameProgram).length
+  const programTotal = courses.filter((c) => sameProgram(c) && inActiveVersion(c)).length
   const programLabel = programs.find((p) => p.id === programId)
 
   const totalCredits = (f: CourseForm) => {
@@ -983,7 +996,9 @@ export default function ManagerCourse({ profile }: CourseProps) {
                 {`No ${archived ? 'archived' : 'active'} courses yet.`}
                 <span style={{ display: 'block', marginTop: 4 }}>{query
                   ? `No results for "${query}"`
-                  : `Add your first course for ${programs.find(p => p.id === programId)?.code || 'this program'}.`}</span>
+                  : activeVersionIds.size === 0
+                    ? 'Set a curriculum version Active in Curriculum Versions to see its subjects.'
+                    : `Add your first course for ${programs.find(p => p.id === programId)?.code || 'this program'}.`}</span>
               </div>
             ) : (
               <div className="clo26-list">
