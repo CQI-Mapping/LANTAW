@@ -223,11 +223,11 @@ Copy `.env.example` values into `.env`:
 ```
 VITE_SUPABASE_URL=your_supabase_project_url
 VITE_SUPABASE_ANON_KEY=your_supabase_anon_key
-VITE_SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
+# SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key   # optional, local only
 ```
 
 - `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` — from **Settings > API** (safe to expose; Supabase RLS protects the data).
-- `VITE_SUPABASE_SERVICE_ROLE_KEY` — **optional**, only for the admin "Create user" feature. It **bypasses RLS**, so keep it secret and never commit it.
+- `SUPABASE_SERVICE_ROLE_KEY` — **optional**, server-side tooling only. It **bypasses RLS**, so keep it secret and never commit it. Do **not** give it a `VITE_` prefix: Vite embeds `VITE_*` values in the browser bundle. User creation in the app goes through the `admin-users` Edge Function, which holds the key as a hosted secret; the browser does not need it. If an old `.env` still has `VITE_SUPABASE_SERVICE_ROLE_KEY`, rename it.
 
 ### 5. Run
 ```bash
@@ -236,6 +236,29 @@ npm run dev
 ```
 
 Open the printed local URL (usually `http://localhost:5173`) and sign in.
+
+### 5.1 Security regression tests (Playwright)
+
+`npm run test:e2e` builds the app, serves it locally and checks the role/program
+boundaries **directly against the linked Supabase project** (RLS is the real gate;
+a UI-only check would not catch a crafted API call). No Docker or LLM key needed.
+
+Create a gitignored `.env.test` with throwaway account credentials:
+
+```
+E2E_ADMIN_EMAIL=...
+E2E_ADMIN_PASSWORD=...
+E2E_MANAGER_EMAIL=...
+E2E_MANAGER_PASSWORD=...
+# E2E_WRITE_PROBES=1   # opt in to no-op write probes
+```
+
+`tests/security.spec.ts` covers anonymous access, admin/manager program scope,
+and (opt-in) a manager's attempt to edit a course in another program. The
+no-op write probes are skipped unless `E2E_WRITE_PROBES=1` is set. For checks a
+browser cannot see (triggers, policy definitions, RLS coverage) run
+`docs/security-checks.sql` in the Supabase SQL editor. Migrations in `supabase/`
+are repository source only — confirm they are actually applied to the project.
 
 ### 6. (Optional) Enable Google sign-in
 
@@ -688,7 +711,7 @@ New role-restricted feature, end to end. Example: a `reports` table that admins 
 | Logged in but shown as `user` (no admin powers) | The profile's `role` column is `user` in the DB. Promote it (section 3.1 SQL) — the role lives in `profiles`, not in the email. |
 | Logged in but stuck on Login or empty dashboard | Profile missing. `ensureProfile` now auto-creates a profile row on sign-in, so this self-heals; if it persists, check the profile INSERT policy exists. |
 | `42501` / "permission denied for table" | RLS blocking. Check the role of the signed-in user (`SELECT role FROM profiles WHERE id = auth.uid()`) and confirm the matching policy exists. |
-| "Set VITE_SUPABASE_SERVICE_ROLE_KEY in .env to create users" | The "Create user" admin feature needs the service role key. Either add it (dev) or accept the feature is disabled. |
+| "Set VITE_SUPABASE_SERVICE_ROLE_KEY in .env to create users" | Outdated message from the pre-Edge-Function client flow. User creation now goes through the `admin-users` Edge Function; deploy it and set its `SUPABASE_SERVICE_ROLE_KEY` secret on the hosted project. The browser needs no service key — remove the `VITE_` variable from `.env`. |
 | Add User fails with "Database error creating new user" | The `on_auth_user_created` trigger (whose `handle_new_user` seeds the profile row) is failing inside GoTrue's INSERT transaction — the Edge Function, RLS and the page itself are already correct at that point. Run `supabase/migrations/021-handle-new-user-raw-app-metadata.sql` in the SQL Editor: it installs the corrected handler (the gate read `NEW.app_metadata`, which has never been a column of `auth.users` — the live column is `raw_app_meta_data`; that 42703 is why 020's heal alone could not fix creation), re-binds the trigger, and then runs a runtime probe that fires the trigger on a template row and prints INSERT_OK — or the exact Postgres error. Verify afterwards with `node scripts/diag-admin-create.mjs`. |
 | Add User fails with "admin.auth.admin.getUserByEmail is not a function" | A deployed Edge Function older than the fix called a method that does not exist on supabase-js 2.112's admin API (users are addressable by id or the paginated `listUsers`, never directly by email). Redeploy the current file: `npx supabase functions deploy admin-users` (login/link prerequisites are in the function header). Duplicate emails still get the friendly 400 — GoTrue's own refusal text carries it post-creation. |
 | Resource creator shows "Unknown" | The embedded `created_by ( full_name )` join returns null when RLS hides that profile row (a `user` viewing another user's resource). Expected behavior. |
