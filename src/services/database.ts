@@ -169,6 +169,10 @@ export interface Resource {
      * map falls back to the year parsed out of the label when it is unset.
      */
     sy_start?: number | null
+    /** Start Implementation AY, e.g. "2020-2021". Migration 045. */
+    start_implementation_ay?: string | null
+    /** Governing CMO, e.g. "CMO 25 series of 2015". Migration 045. */
+    cmo_series?: string | null
     status: string
     created_by: string | { full_name: string | null }
     created_at: string
@@ -481,7 +485,7 @@ export async function createResource(
 
 export async function updateResource(
   id: string,
-  updates: Partial<Pick<Resource, 'title' | 'code' | 'description' | 'units' | 'status' | 'sy_start'>>
+  updates: Partial<Pick<Resource, 'title' | 'code' | 'description' | 'units' | 'status' | 'sy_start' | 'start_implementation_ay' | 'cmo_series'>>
 ): Promise<Resource> {
   const { data, error } = await supabase
     .from('resources')

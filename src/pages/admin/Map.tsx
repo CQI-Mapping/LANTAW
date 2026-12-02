@@ -401,7 +401,7 @@ export default function SubjectView({ profile }: { profile?: { role?: string | n
           const sorted = [...visiblePrograms(p, profile)].sort((a, b) =>
             String(a.name || a.code).localeCompare(String(b.name || b.code)))
           setPrograms(sorted)
-          setCourses(c.filter(isActive).sort((a, b) => String(a.code).localeCompare(String(b.code))))
+          setCourses(coursesForViewer(c).filter(isActive).sort((a, b) => String(a.code).localeCompare(String(b.code))))
           setPoList(sortPos(pos.filter((p) => isActive(p) && isManagerCmCategory(p))))
           if (sorted.length > 0 && !selectedProgramId) setSelectedProgramId(sorted[0].id)
         }
@@ -413,6 +413,23 @@ export default function SubjectView({ profile }: { profile?: { role?: string | n
     })()
     return () => { cancelled = true }
   }, [])
+
+  // Managers and faculty may only work with subjects of their assigned
+  // program. Admins keep the whole catalog. The datasets below already do
+  // this; the courses list must agree, or another program's subjects leak
+  // into prerequisite links, upstream matches and subject counts.
+  const coursesForViewer = useCallback(
+    (all: Course[]) => {
+      if (profile?.role === 'admin') return all
+      const pid = profile?.program_id ?? null
+      if (!pid) return []
+      return all.filter((c) => {
+        const opt = c.program_id
+        return (opt && typeof opt === 'object' ? opt.id : opt) === pid
+      })
+    },
+    [profile?.role, profile?.program_id],
+  )
 
   const programCourses = useMemo(
     () => courses.filter((c) => {
@@ -498,8 +515,8 @@ export default function SubjectView({ profile }: { profile?: { role?: string | n
     [allClos, selectedCloId],
   )
 
-  // Curriculum options the picker offers — every active record, newest
-  // school year first. Ordering reads the structured school year
+  // Curriculum options the picker offers — active and inactive (historical)
+  // records, newest school year first. Ordering reads the structured school year
   // (migration 020) and falls back to the pair in the record's name for
   // rows it never reached; unparseable ones trail, sorted by label.
   const allCurricula = useMemo(() => {
@@ -533,10 +550,10 @@ export default function SubjectView({ profile }: { profile?: { role?: string | n
     return found
   }, [programCourses, datasets])
 
-  // A program's default curriculum, by program year: among its assigned
-  // records, one covering the current school year wins (structured field
-  // first, the label's pair second), else the first assignment — opening
-  // on a year the program carries beats opening on a blank grid.
+  // A program's default curriculum: the Active version wins because it is
+  // the current implementation. With none active, one covering the current
+  // school year wins (structured field first, label's pair second), else the
+  // first assignment.
   const pickDefaultCurriculum = useCallback(
     (programId: string | null): Resource | null => {
       if (!programId || !datasets) return null
@@ -557,6 +574,8 @@ export default function SubjectView({ profile }: { profile?: { role?: string | n
         if (rec) assigned.push(rec)
       }
       if (assigned.length === 0) return null
+      const active = assigned.find((r) => r.status === 'active')
+      if (active) return active
       const eff = (r: Resource) =>
         r.sy_start ?? labelSchoolYearStart(`${r.code ?? ''} ${r.title ?? ''}`)
       const sy = schoolYearStartFor()
@@ -809,9 +828,7 @@ export default function SubjectView({ profile }: { profile?: { role?: string | n
       const scopeId = profile?.role === 'admin' ? null : profile?.program_id ?? null
       const pidOf = (v: string | { id: string } | null | undefined) =>
         v && typeof v === 'object' ? v.id : v
-      const scopedCourses = scopeId
-        ? cs.filter((c) => pidOf(c.program_id) === scopeId)
-        : cs
+      const scopedCourses = coursesForViewer(cs)
       const courseCodes = new Set(scopedCourses.map((c) => normalizeCode(c.code)))
       const scopedClos = scopeId
         ? clos.filter((c) => courseCodes.has(normalizeCode(c.course || '')))
@@ -829,7 +846,11 @@ export default function SubjectView({ profile }: { profile?: { role?: string | n
         : resources
       const activePos = scopedPos.filter(isActive)
       setDatasets({
-        resources: scopedResources.filter(isActive),
+        // Inactive curriculum versions stay in the picker as historical
+        // records; only archived ones leave it.
+        resources: scopedResources.filter(
+          (r) => !r.status || r.status === 'active' || r.status === 'inactive',
+        ),
         clos: scopedClos.filter(isActive),
         pos: activePos,
         peos: scopedPeos.filter(isActive),
@@ -881,7 +902,7 @@ export default function SubjectView({ profile }: { profile?: { role?: string | n
       const sorted = [...visiblePrograms(p, profile)].sort((a, b) =>
         String(a.name || a.code).localeCompare(String(b.name || b.code)))
       setPrograms(sorted)
-      setCourses(c.filter(isActive).sort((a, b) => String(a.code).localeCompare(String(b.code))))
+      setCourses(coursesForViewer(c).filter(isActive).sort((a, b) => String(a.code).localeCompare(String(b.code))))
       setPoList(sortPos(pos.filter((p) => isActive(p) && isManagerCmCategory(p))))
       setSelectedProgramId((cur) => cur ?? sorted[0]?.id ?? cur)
     } catch {

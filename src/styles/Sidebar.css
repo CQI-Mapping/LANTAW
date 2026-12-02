@@ -259,7 +259,9 @@
   padding: 6px 6px;
   border: 0;
   border-radius: 9px;
-  background: none;
+  /* The chip keeps its pale-green card at rest (matches the reference look);
+     hover/open deepens it one step so the button still reads as interactive. */
+  background: var(--g50);
   text-align: left;
   cursor: pointer;
   transition: background 0.14s ease, padding 0.22s cubic-bezier(0.16, 1, 0.3, 1);
@@ -267,7 +269,7 @@
 
 .user-mini__btn:hover,
 .user-mini__btn.open {
-  background: var(--g50);
+  background: var(--g100);
 }
 
 .avatar,
@@ -573,9 +575,13 @@
   border-top-color: rgba(255, 255, 255, 0.08);
 }
 
+.app-layout--rail-dark .user-mini__btn {
+  background: transparent;
+}
+
 .app-layout--rail-dark .user-mini__btn:hover,
 .app-layout--rail-dark .user-mini__btn.open {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.1);
 }
 
 .app-layout--rail-dark .user-mini__text b {
