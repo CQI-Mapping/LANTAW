@@ -154,6 +154,17 @@ const colorMap: Record<NodeKind, string> = {
 
 const isActive = <T extends { status?: string }>(x: T) => !x.status || x.status === 'active'
 
+// Only subjects attached to an Active curriculum version are mapped. Inactive
+// versions stay in the database (and the manager's version table), but their
+// subjects must not show up in the map — same rule as Courses and the plan.
+const activeCurriculumIds = (resources: Resource[]) =>
+  new Set(resources.filter(isActive).map((r) => r.id))
+const inActiveCurriculum = (c: Course, ids: Set<string>) => {
+  const opt = c.curriculum_id
+  const id = opt && typeof opt === 'object' ? opt.id : opt
+  return !!id && ids.has(id)
+}
+
 const extractCodes = (text: string, prefix: 'PO' | 'PEO' | 'SG'): string[] => {
   const re = new RegExp(`${prefix}\\s*-?\\s*(\\d+)`, 'gi')
   const out: string[] = []
@@ -396,12 +407,17 @@ export default function SubjectView({ profile }: { profile?: { role?: string | n
     let cancelled = false
     ;(async () => {
       try {
-        const [p, c, pos] = await Promise.all([fetchPrograms(), fetchCourses(), fetchProgramOutcomesStandalone()])
+        const [p, c, pos, res] = await Promise.all([
+          fetchPrograms(), fetchCourses(), fetchProgramOutcomesStandalone(), fetchResources(),
+        ])
         if (!cancelled) {
           const sorted = [...visiblePrograms(p, profile)].sort((a, b) =>
             String(a.name || a.code).localeCompare(String(b.name || b.code)))
           setPrograms(sorted)
-          setCourses(coursesForViewer(c).filter(isActive).sort((a, b) => String(a.code).localeCompare(String(b.code))))
+          const activeIds = activeCurriculumIds(res)
+          setCourses(coursesForViewer(c).filter(isActive)
+            .filter((course) => inActiveCurriculum(course, activeIds))
+            .sort((a, b) => String(a.code).localeCompare(String(b.code))))
           setPoList(sortPos(pos.filter((p) => isActive(p) && isManagerCmCategory(p))))
           if (sorted.length > 0 && !selectedProgramId) setSelectedProgramId(sorted[0].id)
         }
@@ -515,8 +531,8 @@ export default function SubjectView({ profile }: { profile?: { role?: string | n
     [allClos, selectedCloId],
   )
 
-  // Curriculum options the picker offers — active and inactive (historical)
-  // records, newest school year first. Ordering reads the structured school year
+  // Curriculum options the picker offers — Active versions only, newest
+  // school year first. Ordering reads the structured school year
   // (migration 020) and falls back to the pair in the record's name for
   // rows it never reached; unparseable ones trail, sorted by label.
   const allCurricula = useMemo(() => {
@@ -550,10 +566,9 @@ export default function SubjectView({ profile }: { profile?: { role?: string | n
     return found
   }, [programCourses, datasets])
 
-  // A program's default curriculum: the Active version wins because it is
-  // the current implementation. With none active, one covering the current
-  // school year wins (structured field first, label's pair second), else the
-  // first assignment.
+  // A program's default curriculum: only Active versions are candidates.
+  // One covering the current school year wins (structured field first,
+  // label's pair second), else the program's first Active assignment.
   const pickDefaultCurriculum = useCallback(
     (programId: string | null): Resource | null => {
       if (!programId || !datasets) return null
@@ -653,6 +668,7 @@ export default function SubjectView({ profile }: { profile?: { role?: string | n
     }
     if (selectedCurriculumId && assignedCurricula.some((r) => r.id === selectedCurriculumId)) return
     const def = pickDefaultCurriculum(selectedProgramId) ?? assignedCurricula[0]
+    if (!def) return
     manualPickRef.current = false
     setSelectedCurriculumId(def.id)
     setShowGraph(true)
@@ -846,11 +862,9 @@ export default function SubjectView({ profile }: { profile?: { role?: string | n
         : resources
       const activePos = scopedPos.filter(isActive)
       setDatasets({
-        // Inactive curriculum versions stay in the picker as historical
-        // records; only archived ones leave it.
-        resources: scopedResources.filter(
-          (r) => !r.status || r.status === 'active' || r.status === 'inactive',
-        ),
+        // Only Active versions are mappable; an Inactive version's subjects
+        // are hidden from Courses and the plan, so it has no place here.
+        resources: scopedResources.filter(isActive),
         clos: scopedClos.filter(isActive),
         pos: activePos,
         peos: scopedPeos.filter(isActive),
@@ -898,11 +912,16 @@ export default function SubjectView({ profile }: { profile?: { role?: string | n
       // Same payload as the mount preload (programs · courses · manager POs)
       // minus the loading UI — a background refresh shows no spinner, and the
       // already-chosen program/collection keeps its selection.
-      const [p, c, pos] = await Promise.all([fetchPrograms(), fetchCourses(), fetchProgramOutcomesStandalone()])
+      const [p, c, pos, res] = await Promise.all([
+        fetchPrograms(), fetchCourses(), fetchProgramOutcomesStandalone(), fetchResources(),
+      ])
       const sorted = [...visiblePrograms(p, profile)].sort((a, b) =>
         String(a.name || a.code).localeCompare(String(b.name || b.code)))
       setPrograms(sorted)
-      setCourses(coursesForViewer(c).filter(isActive).sort((a, b) => String(a.code).localeCompare(String(b.code))))
+      const activeIds = activeCurriculumIds(res)
+      setCourses(coursesForViewer(c).filter(isActive)
+        .filter((course) => inActiveCurriculum(course, activeIds))
+        .sort((a, b) => String(a.code).localeCompare(String(b.code))))
       setPoList(sortPos(pos.filter((p) => isActive(p) && isManagerCmCategory(p))))
       setSelectedProgramId((cur) => cur ?? sorted[0]?.id ?? cur)
     } catch {
