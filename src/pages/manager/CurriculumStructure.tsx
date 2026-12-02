@@ -753,6 +753,7 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
               <tr>
                 <th>Curriculum</th>
                 <th>Academic Year</th>
+                <th>CMO Series</th>
                 <th>Coordinator</th>
                 <th>Status</th>
                 <th>Actions</th>
@@ -773,6 +774,7 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
                       </span>
                     </td>
                     <td>{versionAyText(v)}</td>
+                    <td>{v.cmo_series || '—'}</td>
                     <td>{versionOwner(v)}</td>
                     <td>
                       <span className={`curriculum26__version-pill${active ? ' is-active' : ''}`}>
@@ -1081,18 +1083,29 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
           }
           courses={courses}
           onClose={() => setImportOpen(false)}
-          onImported={(created, skipped) => {
+          onImported={(created, skipped, cmo) => {
             setImportOpen(false)
             setNotice(
               `Imported ${created} subject${created === 1 ? '' : 's'}` +
-                (skipped ? `, skipped ${skipped} already on file.` : '.'),
+                (skipped ? `, skipped ${skipped} already on file.` : '.') +
+                (cmo ? ` CMO Series set to ${cmo}.` : ''),
             )
-            fetchCourses()
-              .then(setCourses)
-              .catch(() => {})
-            fetchCurriculumUploads(programId)
-              .then(setUploads)
-              .catch(() => {})
+            void (async () => {
+              // The checklist's masthead carries the governing CMO — carry it
+              // onto the version so the table no longer shows a bare dash.
+              if (cmo && importVersionId) {
+                try {
+                  await updateResource(importVersionId, { cmo_series: cmo })
+                  await refreshVersions()
+                } catch {
+                  /* subjects stay; only the CMO field missed the write */
+                }
+              }
+              await Promise.allSettled([
+                fetchCourses().then(setCourses),
+                fetchCurriculumUploads(programId).then(setUploads),
+              ])
+            })()
           }}
         />
       )}

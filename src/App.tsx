@@ -778,8 +778,6 @@ function App() {
             </svg>
           </button>
           <div className="crumb">
-            <span>Workspace</span>
-            <i>/</i>
             <b>{activeLabel}</b>
           </div>
           <div className="top-actions">

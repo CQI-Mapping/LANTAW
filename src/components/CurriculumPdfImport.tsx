@@ -1,11 +1,10 @@
 // Curriculum PDF import: pick a curriculum checklist PDF, read it in the
-// browser (pdf.js), and write every parsed subject straight into the
-// manager's selected program + curriculum. Codes already in that program
-// are skipped and counted; on success the dialog closes and the plan view
-// refreshes with the new subjects in their year/semester tables.
+// browser (pdf.js), then confirm what was found before writing anything.
+// Codes already in that program/term are skipped and counted; on success the
+// dialog closes and the plan view refreshes with the new subjects.
 
 import { useMemo, useState } from 'react'
-import { parseCurriculumPdf, type ParsedCurriculumSubject } from '../utils/curriculumPdf'
+import { parseCurriculumPdf, parseCurriculumCmoSeries, type ParsedCurriculumSubject } from '../utils/curriculumPdf'
 import { createCourse, addActivityLog, uploadCurriculumFile } from '../services/database'
 import type { Course } from '../services/database'
 
@@ -17,7 +16,7 @@ interface CurriculumPdfImportProps {
   /** The page's loaded courses — codes already in this program are skipped. */
   courses: Course[]
   onClose: () => void
-  onImported: (created: number, skipped: number) => void
+  onImported: (created: number, skipped: number, cmo: string | null) => void
 }
 
 export default function CurriculumPdfImport({
@@ -32,6 +31,8 @@ export default function CurriculumPdfImport({
   const [parsing, setParsing] = useState(false)
   const [error, setError] = useState('')
   const [result, setResult] = useState<{ created: number; skipped: number } | null>(null)
+  // Parsed rows wait here until the manager confirms the target and sample.
+  const [preview, setPreview] = useState<{ rows: ParsedCurriculumSubject[]; file: File; cmo: string | null } | null>(null)
 
   // The same code can legitimately appear in two terms of one program —
   // the checklist uses IT44 for both 4th year 1st sem and 4th year 2nd sem
@@ -48,7 +49,7 @@ export default function CurriculumPdfImport({
     [courses, programId],
   )
 
-  const importAll = async (parsed: ParsedCurriculumSubject[], file: File) => {
+  const importAll = async (parsed: ParsedCurriculumSubject[], file: File, cmo: string | null) => {
     setParsing(true)
     setError('')
     let created = 0
@@ -88,7 +89,7 @@ export default function CurriculumPdfImport({
         /* imported subjects stay; only the saved-file copy is missing */
       }
       setResult({ created, skipped })
-      onImported(created, skipped)
+      onImported(created, skipped, cmo)
       // Straight back to the Curriculum Structure with the tables refreshed.
       onClose()
     } catch (e) {
@@ -103,22 +104,31 @@ export default function CurriculumPdfImport({
     setParsing(true)
     setError('')
     setResult(null)
+    setPreview(null)
     try {
-      const parsed = await parseCurriculumPdf(file)
+      const [parsed, cmo] = await Promise.all([
+        parseCurriculumPdf(file),
+        parseCurriculumCmoSeries(file),
+      ])
       if (parsed.length === 0) {
         setError(
           'No subject rows were found in this PDF — check that it is a curriculum checklist (Year Level tables with CODE / Course Description / Units / Pre-Req).',
         )
-        setParsing(false)
         return
       }
-      // No review step: every parsed subject is written in one pass.
-      await importAll(parsed, file)
+      // Nothing is written yet — the manager gets to inspect the target and
+      // a sample of the rows first.
+      setPreview({ rows: parsed, file, cmo })
     } catch (e) {
       setError('Failed to read the PDF: ' + (e instanceof Error ? e.message : String(e)))
+    } finally {
       setParsing(false)
     }
   }
+
+  const previewNewCount = preview
+    ? preview.rows.filter((r) => !existingKeys.has(`${r.code.trim().toUpperCase()}|${r.year}|${r.semester}`)).length
+    : 0
 
   return (
     <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="Import curriculum from PDF">
@@ -150,9 +160,41 @@ export default function CurriculumPdfImport({
             />
           </label>
           <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
-            The file is read in your browser — nothing is uploaded. Every parsed subject is added to the
-            curriculum plan; subject codes already in this program are skipped automatically.
+            The file is read in your browser. Nothing is written until you confirm the preview below;
+            subjects already in this program/term are skipped automatically.
           </p>
+          {preview && !parsing && (
+            <div className="curriculum-import__preview">
+              <b>Found {preview.rows.length} subject{preview.rows.length === 1 ? '' : 's'}</b>
+              <p>
+                Target: {programCode || 'the program'} · {curriculumLabel || 'No curriculum selected'}
+              </p>
+              <p>
+                {previewNewCount} new · {preview.rows.length - previewNewCount} already on file (skipped)
+              </p>
+              {preview.cmo && <p>CMO Series in PDF: <strong>{preview.cmo}</strong></p>}
+              <ul>
+                {preview.rows.slice(0, 8).map((r, i) => (
+                  <li key={`${r.code}-${r.year}-${r.semester}-${i}`}>
+                    <strong>{r.code}</strong> {r.title} <small>Year {r.year} · Sem {r.semester}</small>
+                  </li>
+                ))}
+                {preview.rows.length > 8 && <li className="curriculum-import__more">…and {preview.rows.length - 8} more</li>}
+              </ul>
+              <p className="curriculum-import__warn">
+                This writes directly to the curriculum plan. Check that the PDF and program are correct.
+              </p>
+              <div className="curriculum-import__actions">
+                <button type="button" className="btn btn--primary btn--sm"
+                  onClick={() => void importAll(preview.rows, preview.file, preview.cmo)}>
+                  Import {previewNewCount} subject{previewNewCount === 1 ? '' : 's'}
+                </button>
+                <button type="button" className="btn btn--ghost btn--sm" onClick={() => setPreview(null)}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
           {parsing && (
             <p className="msg" style={{ margin: '12px 0 0' }}>
               Reading the PDF and importing subjects…

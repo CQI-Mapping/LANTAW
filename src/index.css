@@ -6519,6 +6519,76 @@ button.reports-panel__more:hover {
   cursor: pointer;
 }
 
+/* Pre-import confirmation: a compact preview so a wrong PDF or the wrong
+   program is caught before any subject is written. */
+.curriculum-import__preview {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-soft);
+  font-size: 12px;
+}
+
+.curriculum-import__preview > b {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.curriculum-import__preview p {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+}
+
+.curriculum-import__preview ul {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  max-height: 150px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-panel);
+}
+
+.curriculum-import__preview li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: baseline;
+  padding: 6px 9px;
+  border-bottom: 1px solid var(--border);
+}
+
+.curriculum-import__preview li:last-child {
+  border-bottom: 0;
+}
+
+.curriculum-import__preview li strong {
+  color: var(--g700);
+}
+
+.curriculum-import__preview li small {
+  margin-left: auto;
+  color: var(--text-muted);
+}
+
+.curriculum-import__preview .curriculum-import__more {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.curriculum-import__preview .curriculum-import__warn {
+  margin-top: 10px;
+  color: var(--danger);
+}
+
+.curriculum-import__actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
 
 /* Full-page syllabus reader (opened from a CLO card's eye button): a fixed
    overlay with a sticky toolbar and the scrollable report document under it.
