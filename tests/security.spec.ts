@@ -93,6 +93,47 @@ test.describe('Supabase RLS boundaries (direct API, bypassing the UI)', () => {
     ).toEqual([])
   })
 
+  test('manager sees only their program outcomes and shared global ones', async () => {
+    const api = await request.newContext()
+    const manager = await signIn(api, managerEmail(), managerPassword())
+    const profile = await getRows(
+      api,
+      `profiles?select=program_id&id=eq.${manager.userId}`,
+      manager.token,
+    )
+    const ownProgramId = profile[0]?.program_id
+    expect(ownProgramId, 'test manager needs a program_id').toBeTruthy()
+
+    const outcomes = await getRows(
+      api,
+      'admin_program_outcomes?select=id,program_id',
+      manager.token,
+    )
+    const foreign = outcomes.filter(
+      (o) => o.program_id !== null && o.program_id !== ownProgramId,
+    )
+    expect(foreign, 'manager sees another program\'s outcomes').toEqual([])
+  })
+
+  test('manager activity logs exclude admin accounts', async () => {
+    const api = await request.newContext()
+    const admin = await signIn(api, adminEmail(), adminPassword())
+    const manager = await signIn(api, managerEmail(), managerPassword())
+    const adminProfiles = await getRows(
+      api,
+      'profiles?select=email&role=eq.admin',
+      admin.token,
+    )
+    const adminEmails = new Set(adminProfiles.map((p) => p.email))
+    const logs = await getRows(
+      api,
+      'activity_logs?select=id,user_email&limit=300',
+      manager.token,
+    )
+    const leaked = logs.filter((log) => adminEmails.has(log.user_email))
+    expect(leaked, 'manager sees admin activity').toEqual([])
+  })
+
   test('manager cannot change a course in another program', async () => {
     test.skip(
       pick('E2E_WRITE_PROBES') !== '1',

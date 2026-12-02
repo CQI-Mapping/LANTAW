@@ -32,6 +32,11 @@ lerna-debug.log*
 # Test coverage
 coverage
 
+# Playwright artifacts
+test-results
+playwright-report
+blob-report
+
 # OS files
 .DS_Store
 Thumbs.db
