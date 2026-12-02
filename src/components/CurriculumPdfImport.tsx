@@ -4,7 +4,7 @@
 // dialog closes and the plan view refreshes with the new subjects.
 
 import { useMemo, useState } from 'react'
-import { parseCurriculumPdf, type ParsedCurriculumSubject } from '../utils/curriculumPdf'
+import { parseCurriculumPdf, parseCurriculumCmoSeries, type ParsedCurriculumSubject } from '../utils/curriculumPdf'
 import { createCourse, addActivityLog, uploadCurriculumFile } from '../services/database'
 import type { Course } from '../services/database'
 
@@ -16,7 +16,7 @@ interface CurriculumPdfImportProps {
   /** The page's loaded courses — codes already in this program are skipped. */
   courses: Course[]
   onClose: () => void
-  onImported: (created: number, skipped: number) => void
+  onImported: (created: number, skipped: number, cmo: string | null) => void
 }
 
 export default function CurriculumPdfImport({
@@ -32,7 +32,7 @@ export default function CurriculumPdfImport({
   const [error, setError] = useState('')
   const [result, setResult] = useState<{ created: number; skipped: number } | null>(null)
   // Parsed rows wait here until the manager confirms the target and sample.
-  const [preview, setPreview] = useState<{ rows: ParsedCurriculumSubject[]; file: File } | null>(null)
+  const [preview, setPreview] = useState<{ rows: ParsedCurriculumSubject[]; file: File; cmo: string | null } | null>(null)
 
   // The same code can legitimately appear in two terms of one program —
   // the checklist uses IT44 for both 4th year 1st sem and 4th year 2nd sem
@@ -49,7 +49,7 @@ export default function CurriculumPdfImport({
     [courses, programId],
   )
 
-  const importAll = async (parsed: ParsedCurriculumSubject[], file: File) => {
+  const importAll = async (parsed: ParsedCurriculumSubject[], file: File, cmo: string | null) => {
     setParsing(true)
     setError('')
     let created = 0
@@ -89,7 +89,7 @@ export default function CurriculumPdfImport({
         /* imported subjects stay; only the saved-file copy is missing */
       }
       setResult({ created, skipped })
-      onImported(created, skipped)
+      onImported(created, skipped, cmo)
       // Straight back to the Curriculum Structure with the tables refreshed.
       onClose()
     } catch (e) {
@@ -106,7 +106,10 @@ export default function CurriculumPdfImport({
     setResult(null)
     setPreview(null)
     try {
-      const parsed = await parseCurriculumPdf(file)
+      const [parsed, cmo] = await Promise.all([
+        parseCurriculumPdf(file),
+        parseCurriculumCmoSeries(file),
+      ])
       if (parsed.length === 0) {
         setError(
           'No subject rows were found in this PDF — check that it is a curriculum checklist (Year Level tables with CODE / Course Description / Units / Pre-Req).',
@@ -115,7 +118,7 @@ export default function CurriculumPdfImport({
       }
       // Nothing is written yet — the manager gets to inspect the target and
       // a sample of the rows first.
-      setPreview({ rows: parsed, file })
+      setPreview({ rows: parsed, file, cmo })
     } catch (e) {
       setError('Failed to read the PDF: ' + (e instanceof Error ? e.message : String(e)))
     } finally {
@@ -169,6 +172,7 @@ export default function CurriculumPdfImport({
               <p>
                 {previewNewCount} new · {preview.rows.length - previewNewCount} already on file (skipped)
               </p>
+              {preview.cmo && <p>CMO Series in PDF: <strong>{preview.cmo}</strong></p>}
               <ul>
                 {preview.rows.slice(0, 8).map((r, i) => (
                   <li key={`${r.code}-${r.year}-${r.semester}-${i}`}>
@@ -182,7 +186,7 @@ export default function CurriculumPdfImport({
               </p>
               <div className="curriculum-import__actions">
                 <button type="button" className="btn btn--primary btn--sm"
-                  onClick={() => void importAll(preview.rows, preview.file)}>
+                  onClick={() => void importAll(preview.rows, preview.file, preview.cmo)}>
                   Import {previewNewCount} subject{previewNewCount === 1 ? '' : 's'}
                 </button>
                 <button type="button" className="btn btn--ghost btn--sm" onClick={() => setPreview(null)}>

@@ -217,6 +217,14 @@ export async function parseCurriculumPdf(file: File | ArrayBuffer): Promise<Pars
   )
 }
 
+/** The governing CMO printed in the checklist's masthead, e.g.
+ *  "CMO 25 series of 2015". Null when the PDF doesn't carry one. */
+export async function parseCurriculumCmoSeries(file: File | ArrayBuffer): Promise<string | null> {
+  const lines = await extractLines(file)
+  const text = lines.flat().map((item) => item.str.trim()).join(' ').replace(/\s+/g, ' ')
+  return text.match(/CMO\s+\d+\s+series\s+of\s+\d{4}/i)?.[0] ?? null
+}
+
 /** Curriculum code order: PO-1…PO-4 before SD-…, numeric within a family —
  *  the same rule the syllabus document prints with. */
 function outcomeOrder(code: string): string {
