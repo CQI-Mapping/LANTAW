@@ -753,6 +753,7 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
               <tr>
                 <th>Curriculum</th>
                 <th>Academic Year</th>
+                <th>CMO Series</th>
                 <th>Coordinator</th>
                 <th>Status</th>
                 <th>Actions</th>
@@ -773,6 +774,7 @@ export default function CurriculumStructure({ profile, onNavigate }: Props) {
                       </span>
                     </td>
                     <td>{versionAyText(v)}</td>
+                    <td>{v.cmo_series || '—'}</td>
                     <td>{versionOwner(v)}</td>
                     <td>
                       <span className={`curriculum26__version-pill${active ? ' is-active' : ''}`}>
