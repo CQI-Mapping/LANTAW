@@ -3,6 +3,8 @@ Design and development of **LANTAW** — a data-driven system for curriculum map
 
 This README is a full development reference: how to set the project up, how the database and service layer work, and how to extend the system with new role-restricted features.
 
+> **Current branch:** `LANTAWV0.3` (pushed to `https://github.com/CQI-Mapping/LANTAW.git`). The v0.2 line introduced program-scoped roles, the Curriculum Structure workspace and the GRASPS/TOS creation tools; see §1.2 for the final-state summary and migration list.
+
 ---
 
 ## 1. Overview
@@ -11,8 +13,8 @@ This README is a full development reference: how to set the project up, how the 
 - **Backend:** Supabase (hosted Postgres + Auth). All data goes through the service functions in `src/services/database.ts`.
 - **Roles:**
   - `admin` — System Administrator / ICT Officer. Full control: manage accounts and roles, create users, manage and delete curriculum records, view the audit log.
-  - `manager` — Program Head / CQI Lead. Manages curriculum records (create/edit/archive), browses the faculty directory (read-only), views the audit log.
-  - `user` — Faculty / Instructor. Edits course learning outcomes, builds Table of Specifications (Generate TOS), designs GRASPS performance tasks (Generate GRASPS), browses the subject graph, edits own profile.
+  - `manager` — Program Head / CQI Lead. Bound to **their assigned program**: manages that program's Curriculum Structure, courses (create/edit/archive/delete), faculty assignment, outcomes, uploaded checklist files and the activity log.
+  - `user` — Faculty / Instructor. Bound to their assigned program and subjects: edits their CLOs, creates TOS blueprints and GRASPS performance tasks, browses the subject graph, edits own profile.
 
 The UI hides pages you can't use, but the *real* enforcement is **Row Level Security (RLS)** in the database — a `user` cannot read other users or mutate curriculum records even by calling Supabase directly from the browser.
 
@@ -23,18 +25,46 @@ The system uses three application roles, each mapped to the people who actually 
 | Role | Actors | Typical responsibilities in the system |
 |---|---|---|
 | `admin` | System Administrator / ICT Officer | User & role management, system configuration, full oversight, audit log review |
-| `manager` | Program Head / CQI Lead / Curriculum Coordinator | Curriculum mapping, course-to-outcome (CLO/PO) alignment, CQI monitoring, publishing curriculum data |
+| `manager` | Program Head / CQI Lead / Curriculum Coordinator | Curriculum Structure (term tables,增删 subjects, PDF checklist upload), course-to-outcome (CLO/PO) alignment, faculty assignment, CQI monitoring |
 | `user` | Faculty / Instructor / Department Staff | Viewing curriculum maps & outcomes data, submitting course-level performance inputs, updating own profile |
 
 ---
 
-## 2. Tech Stack
+## 1.2 Final state (v0.2 → v0.3)
+
+### Program-based scoping
+
+Managers and faculty are confined to the **program assigned on their profile** (`profiles.program_id`); an admin sees everything. Two roles in different programs never see each other's work. The UI helper `visiblePrograms(programs, profile)` (`src/utils/programScope.ts`) scopes the selectors, and RLS enforces the boundary for direct API calls:
+
+| Migration | Rule |
+|---|---|
+| 026–033 | Faculty CLOs limited to assigned subjects; co-teaching junction (max 3 instructors), per-instructor CLO sets, history visibility, description edits |
+| 034–035 | Editable GRASPS analytic rubric and Bullet Library |
+| 036 | Managers read only their assigned program; program create/update admin-only |
+| 037 / 038 | Manager outcomes program-stamped; read own + global admin rows |
+| 039 | Manager activity log limited to their program's faculty |
+| 040 | Editable Scoring Interpretation on the GRASPS form |
+| 041 / 042 | Stored curriculum PDFs (private Storage bucket); admin may read/delete all |
+| 043 | Managers may permanently delete courses in their own program |
+| 044 / 045 | Curriculum versions can be Active/Inactive with implementation AY + CMO details |
+| 046 | Manager course writes scoped to their program in RLS (crafted PostgREST calls included) |
+
+Faculty see the same program selector scope, with CLOs additionally limited by the subject assignment gate (`courses.instructor_id` or `course_instructors`). See `AGENTS.md` for the full scope table.
+
+### User-facing names
+
+The faculty nav says **Create GRASPS** and **Create TOS** (formerly "Generate …"). "Generate Map" remains the d3 subject-graph/OBE map; "Curriculum" is now the term-table **Curriculum Structure** workspace.
+
+### Migration order for a fresh Supabase project
+
+Run `supabase-schema.sql` once, then the numbered files in `supabase/migrations/` in order (`001` … `046`). All are idempotent — safe to re-run. The `admin-users` Edge Function must be deployed with its `SUPABASE_SERVICE_ROLE_KEY` secret (user creation goes through it).
+
 
 | Layer | Technology |
 |---|---|
 | Build tool | Vite 8 |
 | Framework | React 18 (function components + hooks) |
-| Tests | Vitest 2 — 342 unit tests (`npm test`) |
+| Tests | Vitest — 370 unit tests (`npm test`) |
 | Styling | Plain CSS with CSS custom properties in `src/index.css` |
 | Graph | d3 7 — Subject Graph (`admin/Map.tsx`) |
 | Documents | ExcelJS (TOS workbooks), `docx` (Word syllabus exports), `jspdf` + `html2canvas` (report PDFs), `xlsx` (report workbooks) |
@@ -57,12 +87,12 @@ No CSS framework, no router library — deliberately simple so it's easy to exte
 | Edit curriculum records | yes | yes | — |
 | Archive / restore curriculum records | yes | yes | — |
 | Delete curriculum records | yes | — | — |
-| Manage courses (create/edit/archive, no delete for manager) | yes | yes | — |
+| Manage courses (create/edit/archive/delete in own program) | yes | yes | — |
 | Assign faculty to subjects (Assign Faculty module + Course page) | — | yes | — |
 | Browse subjects + CLOs | yes | yes | yes |
 | View Subject Graph | yes | yes | yes |
-| View users directory (all profiles) | yes | yes | — |
-| Add / remove users (`user` role only) | — | yes | — |
+| View users directory (manager: own program's faculty) | yes | yes | — |
+| Add faculty accounts (role forced to `user`, inherit manager's program) | yes | yes | — |
 | Change user roles | yes† | — | — |
 | Create user accounts (any role) | yes* | — | — |
 | View audit log | yes | yes | — |
@@ -402,7 +432,7 @@ Three sample curriculum records are inserted on setup:
 - `Sample archived course data` (archived — demonstrates admin-only delete)
 
 The CQI curriculum domain is seeded with:
-- Two programs: `BSIT` (Information Technology) and `BSCS` (Computer Science)
+- Two programs: `BSIT` (Bachelor of Science in Information Technology) and `BSIS` (Bachelor of Science in Information System)
 - Five courses across the two programs (e.g. `IT101 Intro to IT`, `CS201 Data Structures`)
 - Eight program outcomes (PO1–PO8 per program, covering the program educational objectives)
 - Nine course learning outcomes (CLO1–CLO9) distributed across the courses
@@ -423,7 +453,7 @@ All queries live in `src/services/database.ts`. Signatures, purpose, and who can
 | `updateUserRole(profileId, role)` | Change a user's role | admins |
 | `updateUserStatus(profileId, status)` | Archive/restore an account (soft delete) | admins; managers (faculty rows only — migration 012) |
 | `adminResendInvite(userId)` | Re-email a fresh one-time sign-in link via the `admin-users` Edge Function | admins/managers (managers can only re-invite faculty) |
-| `adminCreateUser(email, password?, fullName?, role)` | Create an auth user via the `admin-users` Edge Function; with no password one is generated and a one-time set-password link is emailed to the user | admins/managers (managers can only create faculty) |
+| `adminCreateUser(email, password?, fullName?, role, programId?)` | Create an auth user via the `admin-users` Edge Function; managers are forced to `user`, and a manager's new faculty inherit the manager's program (the Edge Function refuses any other program) | admins/managers |
 | `fetchResources()` | List resources with creator name (embedded join) | all signed-in users |
 | `createResource(title, description, userId)` | Insert a resource | admins/managers |
 | `updateResource(id, updates)` | Edit title/description/status | admins/managers |
@@ -436,7 +466,7 @@ All queries live in `src/services/database.ts`. Signatures, purpose, and who can
 | `updateCourse(id, updates)` | Edit a course | admins/managers |
 | `assignCourseInstructor(courseId, instructorId)` | Assign or clear the faculty instructor of a course (`instructor_id`) | admins/managers |
 | `assignCourseInstructorsBulk(courseIds, instructorId)` | Hand many subjects to one faculty member in a single `UPDATE … WHERE id IN (…)` | admins/managers |
-| `deleteCourse(id)` | Permanently delete a course (cascades to CLOs) | admins |
+| `deleteCourse(id)` | Permanently delete a course | admins; managers (own program only, migration 043) |
 | `seedIt21Course()` | Seed the IT21 course data | admins |
 | `fetchProgramOutcomes(programId)` | List program outcomes, optionally by program | all signed-in users |
 | `createProgramOutcome(payload)` | Insert a program outcome | admins/managers |
@@ -561,8 +591,9 @@ The rest of the password-reset journey (mockup: `design/profile-reset-redesign.h
 - The library panel lists every saved blueprint with Edit (inline full editor), Open, Archive/Restore, and **Delete** (red trash, confirms, cascades papers + topics, writes `tos_exam.deleted` to the audit log). Deleting the blueprint that is open in the editor stands down its pending writers first and parks the editor on the next exam.
 - **Export** builds the faculty workbook with ExcelJS (`utils/tosXlsx.ts`): letterhead, green editable cells + gray formula cells, formulas written live (`=SUM(...)`), `fullCalcOnLoad` so Excel computes on open. Tabs are named as the workbook spells them (`Multiple Choice`, `ProductPerformance-Based`); both papers end at the Create column — no extra grand-total column.
 
-### `user/Grasps.tsx` (Generate GRASPS, faculty)
-- A performance-task workspace backed by `grasps_tasks` (migration `025-grasps-tasks.sql`): the six GRASPS components — Goal, Role, Audience, Situation, Product/Performance, Standards — as auto-expanding text areas under one identifying header (Program, Course title, grading period, Semester, School Year), the same pickers the TOS page builds with (`utils/tosOptions.ts`).
+### `user/Grasps.tsx` (Create GRASPS, faculty)
+- A performance-task workspace backed by `grasps_tasks` (migration `025-grasps-tasks.sql`): the six GRASPS components — Goal, Role, Audience, Situation, Product/Performance, **Standards for Success** — as rich contentEditable editors under one identifying header (Program, Course title, grading period, Semester, School Year). The toolbar supplies B / I / U, real bullet and numbered lists, and a Bullet Library; the inline grammar (`**bold**`, `_italic_`, `++underline++`, `- `, `1. `) keeps the same text in the database and the document. The Standards for Success card holds the editable Analytic Rubric and Scoring Interpretation tables; a live "In the Word file" preview shows the print result.
+- The Program and Course pickers are scoped to the faculty member's program and assigned subjects.
 - The TOS page's one-writer rule carries over: the top editor is a draft mirrored to localStorage (`cqic.grasps.draft.v1`), Save files the whole task as one row and starts a blank draft, and a card's Edit button loads that row back into the same editor (a later Save updates it). Archive/Restore are the only removals — nothing is hard-deleted from here.
 - The library panel lists saved tasks with an Active/Archive pair, each card showing the course title, term, document title line, an honest "N of 6 components written" count, and Download-as-Word (`utils/graspsDocx.ts`: the model form's official A4 header/footer bands from `utils/nbscForm.ts` + the six components, `docx` imported dynamically so it never rides the main bundle).
 
@@ -590,11 +621,13 @@ The rest of the password-reset journey (mockup: `design/profile-reset-redesign.h
 ### `manager/Users.tsx`
 - Users directory (table with role badges) + add/remove users (`user` role only, never self). Role changes are admin-only (via SQL).
 
-### `manager/Curriculum.tsx`
-- Props: `userEmail`. Create/edit/archive (no delete), search box, Active/Archive tabs with counts, `role=alert/status` messages.
+### `manager/Curriculum.tsx` + `manager/CurriculumStructure.tsx`
+- Shared by admin and manager. The **Curriculum Structure** plan is the main view: breadcrumb, hero (Upload curriculum / Print / Add course), Program + Academic Year filters, two-column term tables (FG / SUBJ / CODE / Descriptive Title / Lec / Lab / Units / Pre-Req), green year bands for 3rd/4th year, TOTAL rows, per-row ✕ and checkbox multi-select with bulk delete, and an inline **+ Add subject** form per term.
+- The legacy curriculum-record manager (create/edit/archive + audit log) stays in a collapsed "Manage curriculum records" panel.
+- **Upload curriculum** reads a checklist PDF in-browser and writes every parsed subject into the program/curriculum in one pass; the file is stored in a private `curriculum-files` Storage bucket and listed with a Delete action (admin sees all programs, migration 042).
 
 ### `manager/Course.tsx`
-- The only Course page (admin has no Course entry): programs + curriculums + courses with prereq/coreq, lecture/lab credits, search, Active/Archive tabs, stats, skeleton cards. No delete (RLS blocks it too). Falls through `renderPage` with the `profile` prop.
+- The only Course page (admin has no Course entry): programs + curriculums + courses with prereq/coreq, lecture/lab credits, search, Active/Archive tabs, stats, skeleton cards. Program picker scoped to the viewer. Cards carry **Edit / Archive-Restore / Delete** (per-card confirm) and a checkbox column with **Select all shown → Delete N** bulk removal (migration 043, own program only). Falls through `renderPage` with the `profile` prop.
 - **Assignment lives outside the forms:** the New Course form and the inline card editor carry no instructor field — `buildPayload` deliberately omits `instructor_id`, so creating or editing a course can never wipe a standing assignment. Handing subjects out belongs to this page's **faculty navbar** (multi-pick panel) and the dedicated **Assign Faculty** module, which write the `course.instructor_assigned` audit entry. The cards still *show* the result: the list row shows the instructor only when one is assigned; the grid card shows "Unassigned" in muted text when none is. The faculty read that backs the navbar degrades to an empty picker, never a dead page.
 - **Faculty assignment navbar** (under the Active/Archive tabs): a second tab row — "All subjects" plus one pill per active faculty member, each with a count of the current program's active subjects they hold. Picking a pill filters the cards to that person's subjects and opens the **multi-pick assign panel** (`components/SubjectMultiAssign.tsx`, shared with the Assign Faculty module): every active subject in the program they don't already hold as a checkbox row — a subject someone else teaches reads "currently *Name*" in amber, so a hand-over is never silent — plus **Select all** and **Clear** tools, and one **Assign N subject(s)** button that files the whole pick as a single `assignCourseInstructorsBulk` write (one `UPDATE … WHERE id IN (…)`, one audit entry per subject). Each filtered card gains a quick Remove-assignment button (✕). The stats row grows an **Unassigned** card (active subjects without an instructor), and the empty state names the picked member when they hold nothing here yet.
 
@@ -718,7 +751,7 @@ New role-restricted feature, end to end. Example: a `reports` table that admins 
 | Login shows "Invalid email or password." | Generic error by design (hides whether the email exists). Double-check the exact email/password and case; if correct, confirm the account exists under Authentication → Users. |
 | Changes to `supabase-schema.sql` have no effect | The SQL file is only the source of truth — you must re-run it (or the relevant DDL) in the Supabase SQL Editor. |
 | Port already in use on `npm run dev` | Vite picks another port automatically, or kill the process holding the port. |
-| Stale data after edits | Data is fetched on page load; navigate away and back (or refresh). No realtime subscriptions are set up. |
+| Stale data after edits | Most pages fetch on load/after their own action — refresh to see another user's change. Generate Map is the exception: it subscribes to realtime changes, refetches on tab focus and polls every 45s. |
 
 ---
 
@@ -728,20 +761,20 @@ New role-restricted feature, end to end. Example: a `reports` table that admins 
 
 1. `npm ci` — installs the pinned tree (`package-lock.json`); the platform-specific rolldown/rollup bindings resolve as optional transitive dependencies, so one lockfile installs cleanly on Windows (dev) and Linux (CI).
 2. `npx tsc --noEmit` — the typecheck gate.
-3. `npm test` — the `vitest` suite (pure logic, 300+ tests).
+3. `npm test` — the `vitest` suite (370 tests).
 4. `npm run build` — the production bundle.
 
 A red match here means a regression landed; fixing it precedes any new feature work. The workflow never runs migrations against the database — schema changes stay manual by design (see §6).
 
 ---
 
-## 12. Scripts
+## 13. Scripts
 
 | Command | Purpose |
 |---|---|
 | `npm install` | Install dependencies |
 | `npm run dev` | Start the Vite dev server with hot reload |
-| `npm test` | Run the 257 unit tests (Vitest) |
+| `npm test` | Run the 370 unit tests (Vitest) |
 | `npm run build` | Production build (output in `dist/`) |
 | `npm run preview` | Serve the production build locally |
 | `node scripts/diag-admin-create.mjs` | End-to-end Add-User check against the live project (reads `.env`): signs in as the demo admin, invokes the `admin-users` Edge Function for a scratch address, reports the raw result, and removes the scratch account when creation succeeds. Optional args: admin email, admin password. |
