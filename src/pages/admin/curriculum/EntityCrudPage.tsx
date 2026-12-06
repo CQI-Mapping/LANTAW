@@ -4,6 +4,7 @@
 // seed source, and labels as config — the shared JSX below is reused.
 
 import { useState, useEffect, useCallback } from 'react'
+import type { ReactNode } from 'react'
 import { useEntityCrud } from './useEntityCrud.js'
 import { useViewMode } from '../../../hooks/useViewMode.js'
 import ViewModeToggle from '../../../components/ViewModeToggle.js'
@@ -52,6 +53,11 @@ interface EntityCrudPageProps<T extends { id: string }> {
   alignments?: AlignmentField[]
   tableAlignments?: AlignmentField[]
   inlineForm?: boolean
+  // Optional reader column beside the create form (the CLO page's pair
+  // layout): the caller's JSX renders in the right 320px column and the
+  // row's height comes from the form alone, so the two read as one joined
+  // block. Absent prop = the plain single-column form, exactly as before.
+  formRef?: ReactNode
   stackedAlignments?: AlignmentField[]
   showTitle?: boolean
   titleField?: string
@@ -97,6 +103,7 @@ export default function EntityCrudPage<T extends { id: string }>({
 alignments,
   tableAlignments,
   inlineForm = false,
+  formRef,
   stackedAlignments = [],
   showTitle = true,
   titleField = 'title',
@@ -277,22 +284,20 @@ alignments,
     )
   if (sort) visible.sort(sort)
 
-  // Per-group card numbering for the Program Outcome card style: mirrors the
-  // admin page, where "1." restarts for each CMO category. Computed from the
-  // active/archived list (before the search filter) so numbers stay stable
-  // while searching.
+  // Per-group card numbering for the Program Outcome card style: the count
+  // runs CONTINUOUSLY from 1 across every CMO category — the group order
+  // comes from the sort, and the number is just the card's position in that
+  // walk. This mirrors the Curriculum Mapping document, whose rows run 1…17
+  // over both CMO sections; the prior behavior restarted at 1 per category,
+  // so the manager's flat "PO 5"-style codes showed duplicate numbers.
+  // Computed from the active/archived list (before the search filter) so
+  // numbers stay stable while searching.
   const cardIndex = (() => {
     const idxById = new Map<string, number>()
     if (outcomeCard && groupOf) {
-      const counters = new Map<string, number>()
       const base = items.filter((i) => (archived ? !isActive(i) : isActive(i)))
       if (sort) base.sort(sort)
-      for (const it of base) {
-        const key = groupOf(it)
-        const n = (counters.get(key) ?? 0) + 1
-        counters.set(key, n)
-        idxById.set(it.id, n)
-      }
+      base.forEach((it, n) => idxById.set(it.id, n + 1))
     }
     return (item: T) => idxById.get(item.id) ?? 0
   })()
@@ -390,6 +395,14 @@ alignments,
       {error && <p className="msg msg--error" role="alert">{error}</p>}
       {message && <p className="msg msg--success" role="status">{message}</p>}
 
+      {/* Reader pair (formRef): the create form and the caller's reader panel
+          become one joined block — the row's height comes from the form, and
+          the reader is exactly as tall beside it (the CLO page's layout).
+          The wrapper always carries the form (solo without a reader), so the
+          add form never depends on a caller passing formRef — a regression
+          once rendered it only inside the reader pair and silently dropped
+          the add form from every page without one (PEO / SG / CMO). */}
+      <div className={formRef ? 'clo-layout__pair' : 'clo-layout__pair clo-layout__pair--solo'}>
       <form className="panel create-resource" onSubmit={submit} style={{ borderTop: '3px solid #16a34a' }}>
         <h3>New {title}</h3>
         {titleMultiline ? (
@@ -480,6 +493,8 @@ alignments,
           <button className="btn btn--primary btn--sm" type="submit" disabled={busy}>{busy ? 'Saving...' : (<><Icon name="plus" size={13} /> Add</>)}</button>
         </div>
       </form>
+      {formRef}
+      </div>
 
       {loading ? (
         <div className="program-grid" style={{ marginTop: 8 }}>

@@ -42,6 +42,13 @@ export interface Profile {
    * the same tolerance Course.year_level gets.
    */
   status?: string
+  /**
+   * Academic context (migration 013): admin-managed, shown read-only on the
+   * Profile page. Optional for the same reason `status` is — a database that
+   * predates the migration simply doesn't return the columns.
+   */
+  department?: string | null
+  designation?: string | null
   created_at: string
   updated_at: string
 }
@@ -64,6 +71,10 @@ export interface ActivityDetails {
   label?: string
   // Why an action failed — only used by `auth.login_failed`.
   reason?: string
+  // Invite mode for user.created: 'temporary_password' when the inviter
+  // typed a starting password (shared privately), omitted for the default
+  // email-link flow.
+  mode?: string
 }
 
 export interface ActivityLogEntry {
@@ -139,6 +150,12 @@ export interface Resource {
     code: string | null
     description: string | null
     units: number | null
+    /**
+     * The school year's opening year (2026 for SY 2026-2027). Optional
+     * because the column is a migration (020) a database may predate; the
+     * map falls back to the year parsed out of the label when it is unset.
+     */
+    sy_start?: number | null
     status: string
     created_by: string | { full_name: string | null }
     created_at: string
@@ -178,7 +195,7 @@ export async function ensureProfile(user: User): Promise<Profile> {
 
 export async function updateProfile(
   profileId: string,
-  updates: Partial<Pick<Profile, 'full_name' | 'nickname' | 'avatar_url'>>,
+  updates: Partial<Pick<Profile, 'full_name' | 'nickname' | 'avatar_url' | 'department' | 'designation'>>,
 ): Promise<Profile> {
   const { data, error } = await supabase
     .from('profiles')
@@ -309,7 +326,9 @@ export async function updateUserProgram(profileId: string, programId: string | n
  * restorable, nothing is ever lost, and the only thing an archived account
  * loses is sign-in — Login refuses it while the status reads archived. The
  * direct-update pattern matches updateUserRole: admins own these columns
- * under RLS, so a manager can never park or revive an account.
+ * under RLS, and since migration 012 managers share the right for
+ * 'user'-role rows only (the guard trigger rejects any other column change
+ * from a manager).
  */
 export async function updateUserStatus(
   profileId: string,
@@ -404,6 +423,22 @@ export async function adminDeleteUser(userId: string): Promise<void> {
   await invokeAdminUsers({ action: 'delete', userId })
 }
 
+/** Emails an existing user a fresh one-time sign-in link (re-invite).
+ *  Admins may re-invite anyone but themselves; managers only faculty.
+ *  `inviteSent` is false when neither Resend nor the built-in mailer
+ *  accepted the send — the UI then points the admin at Resend invite again or
+ *  the Supabase dashboard's password editor (Authentication → Users). */
+export async function adminResendInvite(userId: string): Promise<{
+  ok?: boolean
+  email?: string
+  inviteSent?: boolean
+}> {
+  return (await invokeAdminUsers({
+    action: 'resend',
+    userId,
+  })) as { ok?: boolean; email?: string; inviteSent?: boolean }
+}
+
 // ---------- Resources (curriculum records) ----------
 
 export async function fetchResources(): Promise<Resource[]> {
@@ -419,11 +454,12 @@ export async function createResource(
     code: string,
     description: string | null,
     units: number | null,
-    userId: string
+    userId: string,
+    syStart: number | null = null
   ): Promise<Resource> {
     const { data, error } = await supabase
     .from('resources')
-      .insert({ title: code, code, description, units, created_by: userId })
+      .insert({ title: code, code, description, units, sy_start: syStart, created_by: userId })
       .select()
       .single()
     if (error) throw error
@@ -432,7 +468,7 @@ export async function createResource(
 
 export async function updateResource(
   id: string,
-  updates: Partial<Pick<Resource, 'title' | 'code' | 'description' | 'units' | 'status'>>
+  updates: Partial<Pick<Resource, 'title' | 'code' | 'description' | 'units' | 'status' | 'sy_start'>>
 ): Promise<Resource> {
   const { data, error } = await supabase
     .from('resources')
@@ -923,6 +959,20 @@ export async function fetchCourseLearningOutcomesStandalone(): Promise<CourseLea
   return data
 }
 
+/**
+ * The Generate Map's read of the outcome pool (migration 019): a SECURITY
+ * DEFINER function returns every row to the signed-in curriculum roles, so
+ * the Visualization shows each role the same connected tree. Deliberately
+ * separate from the table fetch above, whose owner-scoped RLS keeps the
+ * CLO page, dashboard figures and reports per-faculty. Rows are ordered by
+ * code inside the function, like the table fetch; callers filter actives.
+ */
+export async function fetchCourseLearningOutcomePoolForMap(): Promise<CourseLearningOutcomeStandalone[]> {
+  const { data, error } = await supabase.rpc('map_outcome_pool')
+  if (error) throw error
+  return data ?? []
+}
+
 export async function createCourseLearningOutcomeStandalone(payload: Partial<CourseLearningOutcomeStandalone>): Promise<CourseLearningOutcomeStandalone> {
   // Ownership is stamped here, not left to the caller: every creator owns
   // what they make, so the RLS policies can scope faculty visibility to
@@ -1231,7 +1281,10 @@ export interface TosExamRow {
   code: string
   title: string
   exam_type: string
+  /** Stored and kept in sync with semester + school_year. */
   term: string
+  semester: string | null
+  school_year: string | null
   coverage: string | null
   prepared_by: string | null
   total_hours: number
@@ -1263,12 +1316,13 @@ export interface TosTopicRow {
 }
 
 /**
- * The signed-in user's blueprints, newest activity first. RLS already
- * restricts this to rows the caller owns, so no user filter is needed
- * here and adding one would only risk disagreeing with the policy.
- */
-/**
- * The caller's blueprints, newest-touched first.
+ * The caller's blueprints, in the order they were filed — oldest first.
+ *
+ * The panel below the editor reads as a record of what was built, so a new
+ * card appends at its bottom instead of jumping over the others, and a
+ * blueprint's place does not shift every time it is edited. RLS already
+ * restricts this to rows the caller owns, so no user filter is needed here
+ * and adding one would only risk disagreeing with the policy.
  *
  * `status` defaults to 'active' because that is what every caller wants: an
  * archived blueprint is out of the way, not deleted. Pass 'all' for the
@@ -1279,7 +1333,7 @@ export async function fetchTosExams(
 ): Promise<TosExamRow[]> {
   let query = supabase.from('tos_exams').select('*')
   if (status !== 'all') query = query.eq('status', status)
-  const { data, error } = await query.order('updated_at', { ascending: false })
+  const { data, error } = await query.order('created_at', { ascending: true })
   if (error) throw error
   return data as TosExamRow[]
 }
@@ -1300,6 +1354,22 @@ export async function createTosExam(
     .insert({ ...payload, user_id: userId })
     .select()
     .single()
+  if (error) throw error
+  return data as TosExamRow
+}
+
+/**
+ * One blueprint by id. RLS scopes the read to its owner like every other
+ * query here.
+ *
+ * Exists because the row a card is rendered from is the saved-blueprints
+ * panel's last snapshot, which can lag the newest autosave. The card editor
+ * and the page's editor both reload the row through this, so the form is
+ * always built from what the database actually holds rather than from a
+ * snapshot the next refresh has not arrived to correct.
+ */
+export async function fetchTosExam(id: string): Promise<TosExamRow> {
+  const { data, error } = await supabase.from('tos_exams').select('*').eq('id', id).single()
   if (error) throw error
   return data as TosExamRow
 }

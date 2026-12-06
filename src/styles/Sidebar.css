@@ -7,12 +7,23 @@
 }
 
 /* ---- Top Navbar ---- */
+/* Reserve the navbar's height for the rest of the app — the fullscreen map
+   overlay stops below it so the navbar stays visible on top of the map. */
+:root { --hdr-h: 70px; }
+
 .hdr {
   position: sticky;
   top: 0;
-  z-index: 30;
+  /* Above every page overlay, including the z-1000 fullscreen curriculum map —
+     the navbar row and BOTH of its dropdowns must stay visible and clickable
+     while the map is expanded. The map's fixed panel only starts below
+     --hdr-h, but the menus extend BELOW the navbar, and a menu living inside
+     a z-30 header context used to slide behind the z-1000 overlay.
+     Full-screen modals (.modal-overlay) and the syllabus reader sit above
+     this (they must dim/cover the navbar when open). */
+  z-index: 1100;
   width: 100%;
-  height: 70px;
+  height: var(--hdr-h);
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -93,14 +104,9 @@
   height: 34px;
   flex-shrink: 0;
   object-fit: contain;
+  filter: drop-shadow(0 2px 3px rgba(6, 20, 12, 0.18));
   user-select: none;
   -webkit-user-drag: none;
-  /* Login's brand choreography in miniature: slides in as the chrome
-     lands, then drifts on a slow float while the shadow breathes
-     between neutral and the CQI green. */
-  animation:
-    hdr-brand-in 0.6s cubic-bezier(0.22, 1, 0.36, 1) 0.25s both,
-    hdr-brand-float 8s ease-in-out 0.85s infinite;
 }
 
 /* Admin's neutral fallback mark while they are not bounded to a
@@ -119,49 +125,6 @@
   font-size: 13px;
   font-weight: 800;
   letter-spacing: 0.03em;
-  /* The admin's chip rides the same choreography so both brand marks
-     — whichever role is signed in — move as one system. */
-  animation:
-    hdr-brand-in 0.6s cubic-bezier(0.22, 1, 0.36, 1) 0.25s both,
-    hdr-brand-float 8s ease-in-out 0.85s infinite;
-}
-
-/* One-time entrance from the left: a brand mark "arriving" reads more
-   native to a top nav than a scale-up. */
-@keyframes hdr-brand-in {
-  from {
-    opacity: 0;
-    transform: translateX(-10px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-/* The idle drift: amplitude kept small (3px on a 34px mark — the
-   8px/86px ratio of the login seal) so it reads as buoyancy, not
-   wobble. Breathing shadow rides the same keyframes to keep the two
-   motions in phase. */
-@keyframes hdr-brand-float {
-  0%,
-  100% {
-    transform: translateY(0);
-    filter: drop-shadow(0 2px 3px rgba(6, 20, 12, 0.18));
-  }
-  50% {
-    transform: translateY(-3px);
-    filter: drop-shadow(0 5px 9px rgba(34, 197, 94, 0.38));
-  }
-}
-
-/* The permanent top bar must not move for users who say it shouldn't. */
-@media (prefers-reduced-motion: reduce) {
-  .hdr__mark-img,
-  .hdr__mark--temp {
-    animation: none;
-    filter: drop-shadow(0 2px 3px rgba(6, 20, 12, 0.18));
-  }
 }
 
 /* ---- Nav — Awwwards pill group (centered, snug) ---- */
@@ -283,27 +246,17 @@
   /* transparent but keeps :hover / onMouseEnter alive */
 }
 
-.hdr__dd-overlay {
-  position: fixed;
-  inset: 0;
-  top: 70px;
-  background: rgba(17, 17, 17, 0.06);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-  border: none;
-  padding: 0;
-  margin: 0;
-  z-index: 35;
-  cursor: default;
-  animation: ddOverlayIn 0.22s ease;
-}
+/* The old .hdr__dd-overlay (fixed viewport dim) is gone entirely: as a fixed
+   descendant of the backdrop-filtered sticky header it resolved against the
+   header's own 70px box and collapsed to zero height in Chromium 105+ —
+   invisible, unclickable, pure dead markup. Outside clicks are already
+   dismissed by the Sidebar's own document listener. */
 
-@keyframes ddOverlayIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-/* Filter-style dropdown — unified Academics menu for all roles */
+/* Filter-style dropdown — unified Academics menu for all roles.
+   No entrance animation: opening mid-scroll or on a busy/throttled tab left
+   the menu stuck at its first fade frame, which reads as "the dropdown is
+   behind the page" (page content ghosting through a ~0.1-opacity menu).
+   It now simply appears — instant, above everything, per the audit spec. */
 .hdr__dd-menu {
   position: absolute;
   top: calc(100% + 12px);
@@ -320,18 +273,6 @@
   gap: 0;
   z-index: 60;
   overflow: hidden;
-  animation: ddIn 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-@keyframes ddIn {
-  from {
-    opacity: 0;
-    transform: translateY(8px) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
 }
 
 .hdr__dd-grid {
@@ -352,25 +293,6 @@
   background: #ececec;
   border-radius: 999px;
 }
-
-@keyframes ddItemIn {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-.hdr__dd-grid .hdr__dd-item {
-  animation: ddItemIn 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-.hdr__dd-grid .hdr__dd-item:nth-child(1) { animation-delay: 0.02s; }
-.hdr__dd-grid .hdr__dd-item:nth-child(2) { animation-delay: 0.04s; }
-.hdr__dd-grid .hdr__dd-item:nth-child(3) { animation-delay: 0.06s; }
-.hdr__dd-grid .hdr__dd-item:nth-child(4) { animation-delay: 0.08s; }
-.hdr__dd-grid .hdr__dd-item:nth-child(5) { animation-delay: 0.10s; }
-.hdr__dd-grid .hdr__dd-item:nth-child(6) { animation-delay: 0.12s; }
-.hdr__dd-grid .hdr__dd-item:nth-child(7) { animation-delay: 0.14s; }
-.hdr__dd-grid .hdr__dd-item:nth-child(8) { animation-delay: 0.16s; }
-.hdr__dd-grid .hdr__dd-item:nth-child(9) { animation-delay: 0.18s; }
 
 .hdr__dd-item {
   display: flex;
@@ -618,19 +540,6 @@
   margin-left: 1px;
 }
 
-.hdr__profile-overlay {
-  position: fixed;
-  inset: 0;
-  top: 70px;
-  background: rgba(17, 17, 17, 0.04);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
-  border: none;
-  z-index: 35;
-  cursor: default;
-  animation: ddOverlayIn 0.2s ease;
-}
-
 .hdr__profile-menu {
   position: absolute;
   top: calc(100% + 12px);
@@ -642,12 +551,6 @@
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.12), 0 2px 10px rgba(0, 0, 0, 0.06);
   overflow: hidden;
   z-index: 60;
-  animation: ddInProfile 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-@keyframes ddInProfile {
-  from { opacity: 0; transform: translateY(8px) scale(0.98); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 .hdr__profile-head {
@@ -820,6 +723,8 @@
 
 /* ---- Responsive — mobile drawer ---- */
 @media (max-width: 1024px) {
+  :root { --hdr-h: 60px; }
+
   .hdr {
     height: auto;
     min-height: 60px;
@@ -871,11 +776,6 @@
     border-radius: 12px;
   }
 
-  .hdr__dd-overlay,
-  .hdr__profile-overlay {
-    display: none;
-  }
-
   .hdr__dd-menu,
   .hdr__profile-menu {
     position: static;
@@ -885,14 +785,8 @@
     margin-top: 6px;
     border-radius: 14px;
     box-shadow: none;
-    animation: ddInMobile 0.18s ease;
     left: auto;
     right: auto;
-  }
-
-  @keyframes ddInMobile {
-    from { opacity: 0; transform: translateY(-4px); }
-    to { opacity: 1; transform: translateY(0); }
   }
 
   .hdr__dd-grid {

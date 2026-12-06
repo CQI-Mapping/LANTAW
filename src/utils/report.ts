@@ -1,10 +1,11 @@
-// Report data shaping shared by the Curriculum Report (View.tsx) and the
+// Report data shaping shared by the Curriculum Report (Syllabus.tsx) and the
 // Subject Graph's About card, which renders the same document. Keeping the
 // grouping/label rules here means the report reads identically wherever it
 // appears.
 
 import type {
   ChedMemoOrder,
+  Course,
   ProgramOutcomeStandalone,
   StrategicGoal,
   ProgramEducationalObjective,
@@ -21,6 +22,29 @@ export const SCHOOL = {
   institute: 'INSTITUTE FOR COMPUTER STUDIES',
   program: 'BACHELOR OF SCIENCE IN INFORMATION TECHNOLOGY',
   term: 'Summer, SY: 2024 - 2025',
+}
+
+/**
+ * The letterhead's term line, derived from the course being reported instead
+ * of the stale institutional constant. The semester word comes from
+ * courses.semester (1st/2nd Semester, Summer) and the school year from the
+ * course's curriculum code ("BSIT 2025-2026" -> "SY: 2025 - 2026"). Whatever
+ * a course does not carry is simply left out — no invented year — and a
+ * course without either half falls back to the constant so legacy documents
+ * without term columns keep their letterhead line.
+ */
+export const syllabusTerm = (course: Course | null): string => {
+  if (!course) return SCHOOL.term
+  const sem = course.semester === 1 ? '1st Semester'
+    : course.semester === 2 ? '2nd Semester'
+    : course.semester === 3 ? 'Summer'
+    : null
+  const curCode = course.curriculum_id && typeof course.curriculum_id === 'object'
+    ? course.curriculum_id.code || ''
+    : ''
+  const sy = curCode.match(/(\d{4})\s*-\s*(\d{4})/)
+  const parts = [sem, sy ? `SY: ${sy[1]} - ${sy[2]}` : null].filter(Boolean)
+  return parts.length > 0 ? parts.join(', ') : SCHOOL.term
 }
 
 export const DOC_VISION =
@@ -128,8 +152,11 @@ export const MANAGER_CM_CATEGORIES = [
   'SPECIFIC TO A SUB-DISCIPLINE AND A MAJOR (CMO 25 S. 2015)',
 ]
 
+export const isManagerOutcome = (p: ProgramOutcomeStandalone) =>
+  (p as { source?: string }).source === 'manager'
+
 export const isManagerCmCategory = (p: ProgramOutcomeStandalone) => {
-  if ((p as { source?: string }).source !== 'manager') return false
+  if (!isManagerOutcome(p)) return false
   return MANAGER_CM_CATEGORIES.includes((p.description || '').trim().toUpperCase())
 }
 
@@ -139,7 +166,7 @@ export const isManagerCmCategory = (p: ProgramOutcomeStandalone) => {
 // Outcomes page), then by PO number within each group, and are restricted to
 // the manager-inputted BSIT categories above.
 export const splitReportPos = (visiblePos: ProgramOutcomeStandalone[]) => {
-  const adminPos = visiblePos.filter((p) => (p as { source?: string }).source !== 'manager')
+  const adminPos = visiblePos.filter((p) => !isManagerOutcome(p))
 
   const cmoGroupKey = (p: ProgramOutcomeStandalone) =>
     (p.description || '').trim().toUpperCase() || '\uffff'

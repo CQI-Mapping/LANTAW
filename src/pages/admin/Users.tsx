@@ -3,12 +3,26 @@
 // display name, and the archive/restore cycle. Archiving is the app's soft
 // delete: the account stays restorable, sign-in is refused while archived,
 // and only archived rows can be hard-deleted.
+//
+// The add form collects the email (plus the role, and for the
+// manager/faculty roles the program they scope), with an optional
+// temporary password — mirroring the manager's Add Faculty form, two
+// ways land the first sign-in:
+//   * default (email-only) — the Edge Function generates a random
+//     password nobody sees and emails the new user a one-time link to
+//     set their own.
+//   * optional temporary password — the inviter types one (policy-checked
+//     like every other password form), shares it privately, and the
+//     mailbox still receives the one-time link either way; after the
+//     user sets their own password the temporary one stops working.
+// Names get filled in on the user's Profile page.
 
 import { useState, useEffect } from 'react'
 import Icon from '../../components/icons'
 import { useDraft } from '../../hooks/useDraft'
-import { adminCreateUser, adminDeleteUser, addActivityLog, fetchAllProfilesWithProgram, fetchPrograms, profileProgramOf, updateProfile, updateUserProgram, updateUserRole, updateUserStatus } from '../../services/database'
+import { adminCreateUser, adminDeleteUser, adminResendInvite, addActivityLog, fetchAllProfilesWithProgram, fetchPrograms, profileProgramOf, updateUserProgram, updateUserRole, updateUserStatus } from '../../services/database'
 import { isActive } from '../../utils/report'
+import { MIN_PASSWORD_LENGTH, passwordVariety, suggestStrongPassword } from '../../utils/passwordPolicy'
 import { supabase } from '../../utils/supabaseClient'
 import type { ProfileWithProgram, Program, UserRole } from '../../services/database'
 
@@ -18,20 +32,40 @@ const ROLE_LABELS: Record<UserRole, string> = {
   user: 'Faculty',
 }
 
-/** Same caps the Profile page's display-name editor stamps on the fields —
-    fixing someone's name here must never exceed what they could set there. */
-const NAME_MAX_LENGTH = 80
-const NICKNAME_MAX_LENGTH = 40
+// GoTrue's vague blanket error for a failed account INSERT. Everything in the
+// creation transaction is already verified working by the time it reaches the
+// database except one thing: the on_auth_user_created trigger whose handler
+// seeds the profile row (see Migration 020, which heals the two drift causes
+// and reports a third). The raw 500 tells the admin nothing; this hands them
+// the exact next step instead.
+function friendlyCreateError(e: unknown): string {
+  const message = e instanceof Error ? e.message : String(e)
+  if (message === 'Database error creating new user') {
+    return (
+      'The account-seeding trigger on the database is failing — run ' +
+      'supabase/migrations/021-handle-new-user-raw-app-metadata.sql in the Supabase SQL Editor ' +
+      '(it repairs the trigger and its self-running probe reports the exact verdict), then verify with ' +
+      '"node scripts/diag-admin-create.mjs". See README §Troubleshooting.'
+    )
+  }
+  return message
+}
 
 export default function Users() {
-  // Draft persists email + name across page navigation. The password is
-  // deliberately kept in memory-only state and never written to storage.
-  const [draft, setDraft, clearDraft] = useDraft('cqi.draft.Users', { email: '', fullName: '' })
-  const { email, fullName } = draft
+  // Draft persists the email across page navigation; the optional temporary
+  // password deliberately does NOT join it — session storage never carries
+  // passwords (same rule the Security & privacy card follows), so it lives
+  // in component state only.
+  const [draft, setDraft, clearDraft] = useDraft('cqi.draft.Users', { email: '' })
+  const { email } = draft
   const setEmail = (v: string) => setDraft((d) => ({ ...d, email: v }))
-  const setFullName = (v: string) => setDraft((d) => ({ ...d, fullName: v }))
-  const [password, setPassword] = useState('')
-  const [showPassword, setShowPassword] = useState(false)
+  // Optional temporary password: when set, it becomes the account's starting
+  // password (the inviter shares it privately) while the mailbox still
+  // receives the one-time set-password link. Empty = the Edge Function
+  // generates a random password nobody sees (the original flow).
+  const [useTempPassword, setUseTempPassword] = useState(false)
+  const [tempPassword, setTempPassword] = useState('')
+  const [showTempPassword, setShowTempPassword] = useState(false)
   // Role starts unselected: the placeholder option forces a conscious
   // pick (Manager/Admin/Faculty) instead of a silent default.
   const [role, setRole] = useState<UserRole | ''>('')
@@ -49,6 +83,8 @@ export default function Users() {
   // The row's program select shares the busy pattern with the one above.
   const [programBusyId, setProgramBusyId] = useState('')
   const [deleteBusyId, setDeleteBusyId] = useState('')
+  // Re-invite: batches a fresh one-time sign-in email (lost invite helper).
+  const [resendBusyId, setResendBusyId] = useState('')
   // Archive tab: the parked accounts, listed separately so the directory
   // stays a roster of people who can actually sign in.
   const [archived, setArchived] = useState(false)
@@ -57,7 +93,13 @@ export default function Users() {
   // placeholder name like "test") without waiting for that user to sign in
   // and fix their own Profile page. Mirrors the Program page's modal.
   const [editingUser, setEditingUser] = useState<ProfileWithProgram | null>(null)
-  const [editForm, setEditForm] = useState({ fullName: '', nickname: '' })
+  // The edit modal changes the ROLE and the PROGRAM they scope — only. The
+  // identity fields (name, nickname, department, designation) render as a
+  // read-only strip: the display name and nickname belong to the holder's
+  // own Profile page.
+  const [editForm, setEditForm] = useState<{ role: UserRole; programId: string }>(
+    { role: 'user', programId: '' },
+  )
   const [editBusy, setEditBusy] = useState(false)
 
   const loadUsers = async () => {
@@ -86,38 +128,71 @@ export default function Users() {
     setError('')
     setSuccess('')
     if (!role) { setError('Please select a role for this account.'); return }
-    if (!email.trim() || !password.trim()) { setError('Email and password are required.'); return }
+    if (!email.trim()) { setError('Email is required.'); return }
     // Managers and faculty are program-scoped accounts — the program is
     // required so the dropdown choice can't silently be forgotten.
     if (roleNeedsProgram && !programId) { setError('Choose the program this account belongs to.'); return }
+    if (useTempPassword && tempPassword.length < MIN_PASSWORD_LENGTH) {
+      setError(`A temporary password must be at least ${MIN_PASSWORD_LENGTH} characters.`)
+      return
+    }
+    if (useTempPassword && passwordVariety(tempPassword) < 4) {
+      setError('A temporary password must mix uppercase, lowercase, number and symbol.')
+      return
+    }
     setBusy(true)
     try {
       const createdEmail = email.trim()
-      const created = await adminCreateUser(createdEmail, password, fullName.trim(), role, programId || null)
-      await addActivityLog('user.created', {
-        entity: 'user',
-        entity_id: created?.id,
-        label: createdEmail,
-      })
+      // The name stays blank until the user fills it in on their Profile
+      // page. The password is either empty (Edge Function generates a
+      // random one nobody sees and emails a one-time set-password link) or
+      // the typed temporary one (validated above; shared privately after
+      // creation), and the inbox gets the one-time link either way.
+      const handingTempPassword = useTempPassword && tempPassword.length > 0
+      const created = await adminCreateUser(createdEmail, handingTempPassword ? tempPassword : '', '', role, programId || null)
+      // An administrator mint gets its own louder trail entry: promoting a
+      // colleague into the highest tier must read differently from the
+      // routine faculty adds that dominate the log.
+      await addActivityLog(
+        role === 'admin' ? 'user.admin_created' : 'user.created',
+        {
+          entity: 'user',
+          entity_id: created?.id,
+          label: createdEmail,
+          ...(handingTempPassword ? { mode: 'temporary_password' } : {}),
+        },
+      )
       const creator = users.find((u) => u.email === currentEmail)
       const creatorName = creator?.full_name || currentEmail
       const base = creatorName
         ? `${ROLE_LABELS[role]} ${createdEmail} has been added to the system by ${creatorName}.`
         : `${ROLE_LABELS[role]} ${createdEmail} has been added to the system.`
-      setSuccess(
-        created.welcomeEmailSent
-          ? `${base} A welcome email was sent to ${createdEmail}.`
-          : `${base} No welcome email was sent (email service not set up) — please tell them their login directly.`,
-      )
+      if (handingTempPassword) {
+        const deliveryNote = created.welcomeEmailSent
+          ? ' a welcome email with a one-time link also went out, so they can replace it with their own right away.'
+          : ' the one-time link email could not be sent (service limits) — they can still sign in with the temporary password.'
+        setSuccess(
+          `${base} Share the temporary password with them privately.${deliveryNote} ` +
+            `After they set their own password, the temporary one stops working — they can change it anytime from their Security & privacy page.`,
+        )
+      } else {
+        setSuccess(
+          created.welcomeEmailSent
+            ? `${base} A welcome email was sent to ${createdEmail} with a one-time link to set their password.`
+            : `${base} No welcome email was sent (email service not set up) — use "Resend invite" on their row, or set a temporary password for them in the Supabase dashboard (Authentication → Users) and share it privately.`,
+        )
+      }
       clearDraft()
-      setPassword('')
-      // The next creation is a fresh conscious pick: role and program reset
-      // with the credentials so an earlier assignment can't be reused.
+      // The next creation is a fresh conscious pick: role, program and
+      // password reset with the credentials so an earlier assignment can't
+      // be reused.
       setRole('')
       setProgramId('')
+      setTempPassword('')
+      setUseTempPassword(false)
       loadUsers()
     } catch (e) {
-      setError('Failed to create user: ' + (e instanceof Error ? e.message : String(e)))
+      setError('Failed to create user: ' + friendlyCreateError(e))
     } finally { setBusy(false) }
   }
 
@@ -241,56 +316,112 @@ export default function Users() {
     }
   }
 
+  // Re-invite: when a new account's invite email never arrived (or was
+  // lost), this emails them a fresh one-time link to set their password —
+  // branded via Resend when it accepts the send, otherwise through
+  // Supabase's built-in mailer. Ask before spending an email slot.
+  const handleResendInvite = async (userId: string, email: string) => {
+    if (!window.confirm(`Send ${email} a fresh one-time sign-in link?`)) return
+    setError('')
+    setSuccess('')
+    setResendBusyId(userId)
+    try {
+      const res = await adminResendInvite(userId)
+      setSuccess(
+        res.inviteSent
+          ? `A fresh sign-in email was sent to ${email}.`
+          : `No email could be sent right now (service limits or the address) — try again in a moment, or set a password for ${email} in the Supabase dashboard (Authentication → Users).`,
+      )
+      await addActivityLog('user.invite_resent', { entity: 'user', entity_id: userId, label: email })
+    } catch (e) {
+      setError('Failed to resend the invite: ' + (e instanceof Error ? e.message : String(e)))
+    } finally {
+      setResendBusyId('')
+    }
+  }
+
   // ----- Fix profile -----
 
-  // Seeded from the row so the fields open pre-filled, exactly the identity
-  // the user sees on their own Profile page.
+  // Seeded from the row: the modal opens on the role + program the account
+  // already carries (the two fields it can change) and reads the identity
+  // fields straight off the row, read-only.
   const openEdit = (u: ProfileWithProgram) => {
     setEditingUser(u)
-    setEditForm({ fullName: u.full_name || '', nickname: u.nickname ?? '' })
+    setEditForm({
+      role: u.role,
+      programId: profileProgramOf(u)?.id ?? '',
+    })
   }
 
   const closeEdit = () => {
     // Mid-save the modal must stay put: the save writes the fields it shows.
     if (editBusy) return
     setEditingUser(null)
-    setEditForm({ fullName: '', nickname: '' })
+    setEditForm({ role: 'user', programId: '' })
   }
 
-  // Saves the repaired name through the same updateProfile the Profile page
-  // uses — RLS already lets admins update any profile row, so no new SQL is
-  // needed. Nickname follows the Profile page's normalization: trimmed, and
-  // empty becomes null rather than an empty string in the DB.
+  // Saves the ROLE and the PROGRAM — only. The identity strip above the
+  // selects shows who the account is, read-only: the display name and
+  // nickname belong to the holder's own Profile page, and the academic pair
+  // keeps what the row records. Role changes ride updateUserRole — the same
+  // call the table's inline select fires; program changes ride
+  // updateUserProgram. Pressing Save with both already matching reports so
+  // instead of logging phantom changes.
   const handleEditSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!editingUser) return
-    const name = editForm.fullName.trim()
-    if (!name) return
-    const nickname = editForm.nickname.trim()
+    const nextRole = editForm.role
+    const nextProgramId = nextRole === 'admin' ? '' : editForm.programId
+    if (editingUser.email === currentEmail && nextRole !== editingUser.role) {
+      if (!window.confirm(`Change your own role to ${nextRole}? You could lose admin access.`)) return
+    }
     setError('')
     setSuccess('')
     setEditBusy(true)
     let saved = false
     try {
-      await updateProfile(editingUser.id, { full_name: name, nickname: nickname || null })
-      setUsers((prev) =>
-        prev.map((u) =>
-          u.id === editingUser.id ? { ...u, full_name: name, nickname: nickname || null } : u,
-        ),
-      )
-      await addActivityLog('user.profile_updated', {
-        entity: 'user',
-        entity_id: editingUser.id,
-        label: `${editingUser.email} → ${name}`,
-      })
+      const roleChanged = nextRole !== editingUser.role
+      // Program change (admins skip — they span every program).
+      const prevProgramId = profileProgramOf(editingUser)?.id ?? ''
+      const programChanged = nextRole !== 'admin' && nextProgramId !== prevProgramId
+      if (roleChanged) {
+        const updated = await updateUserRole(editingUser.id, nextRole)
+        if (nextRole === 'admin') await updateUserProgram(editingUser.id, null)
+        await addActivityLog('role.updated', {
+          entity: 'user',
+          entity_id: editingUser.id,
+          label: `${editingUser.email} → ${nextRole}`,
+        })
+        setUsers((prev) =>
+          prev.map((u) =>
+            u.id === editingUser.id
+              ? { ...u, ...updated, program_id: nextRole === 'admin' ? null : u.program_id }
+              : u,
+          ),
+        )
+      }
+      if (programChanged) {
+        const assigned = nextProgramId ? programs.find((p) => p.id === nextProgramId) ?? null : null
+        await updateUserProgram(editingUser.id, nextProgramId || null)
+        await addActivityLog('user.program_assigned', {
+          entity: 'user',
+          entity_id: editingUser.id,
+          label: `${editingUser.email} → ${assigned?.code ?? 'none'}`,
+        })
+        await loadUsers()
+      }
       setSuccess(
-        nickname
-          ? `Profile of ${editingUser.email} fixed — reports will show ${name} "${nickname}".`
-          : `Profile of ${editingUser.email} fixed — reports will show ${name}.`,
+        roleChanged && programChanged
+          ? `${ROLE_LABELS[nextRole]} role set for ${editingUser.email} — program assignment updated.`
+          : roleChanged
+            ? `Role updated to ${ROLE_LABELS[nextRole]} for ${editingUser.email}.`
+            : programChanged
+              ? `Program assignment updated for ${editingUser.email}.`
+              : `Nothing changed — role and program already match for ${editingUser.email}.`,
       )
       saved = true
     } catch (e) {
-      setError('Failed to update profile: ' + (e instanceof Error ? e.message : String(e)))
+      setError('Failed to update account: ' + (e instanceof Error ? e.message : String(e)))
     } finally {
       setEditBusy(false)
     }
@@ -298,7 +429,7 @@ export default function Users() {
     // read against the fields that produced it.
     if (saved) {
       setEditingUser(null)
-      setEditForm({ fullName: '', nickname: '' })
+      setEditForm({ role: 'user', programId: '' })
     }
   }
 
@@ -359,11 +490,6 @@ export default function Users() {
             <div>
               <div className="au__section-title"><span className="au__step">1</span>Who is this person</div>
               <div className="au__who">
-                <label className="field">
-                  <span>Full name</span>
-                  <input className="input" type="text" placeholder="Juan Dela Cruz" value={fullName}
-                    onChange={(e) => setFullName(e.target.value)} />
-                </label>
                 <div className="field">
                   <span>Role</span>
                   <div className="role-cards" role="group" aria-label="Role">
@@ -455,27 +581,68 @@ export default function Users() {
                       onChange={(e) => setEmail(e.target.value)} />
                   </div>
                 </label>
-                <label className="field">
-                  <span>Password</span>
-                  <div className="password-wrapper">
-                    <input className="input" type={showPassword ? 'text' : 'password'}
-                      placeholder="••••••••" value={password} required
-                      onChange={(e) => setPassword(e.target.value)} />
-                    <button type="button" className="password-toggle" onClick={() => setShowPassword(!showPassword)}
-                      aria-label={showPassword ? 'Hide password' : 'Show password'}>
-                      {showPassword ? 'Hide' : 'Show'}
+                <button
+                  type="button"
+                  className="pf-link"
+                  style={{ justifySelf: 'start', marginTop: -6 }}
+                  onClick={() => {
+                    setUseTempPassword((v) => !v)
+                    if (useTempPassword) setTempPassword('')
+                  }}
+                  title="Optional: set the starting password yourself and hand it over privately, instead of relying on the emailed link"
+                >
+                  {useTempPassword ? '↺ Let the email link do it' : 'Set a temporary password instead'}
+                </button>
+                {useTempPassword && (
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+                    <label className="field" style={{ flex: 1 }}>
+                      <span>Temporary password</span>
+                      <div className="profile-input-wrap">
+                        <input
+                          className="input"
+                          type={showTempPassword ? 'text' : 'password'}
+                          placeholder="At least 8 characters"
+                          value={tempPassword}
+                          autoComplete="new-password"
+                          onChange={(e) => setTempPassword(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="profile-password-toggle"
+                          aria-label={showTempPassword ? 'Hide the temporary password' : 'Show the temporary password'}
+                          title={showTempPassword ? 'Hide the temporary password' : 'Show the temporary password'}
+                          onClick={() => setShowTempPassword((v) => !v)}
+                        >
+                          <Icon name="eye" size={15} />
+                        </button>
+                      </div>
+                    </label>
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--sm"
+                      style={{ marginBottom: 4 }}
+                      onClick={() => setTempPassword(suggestStrongPassword())}
+                      title="Generate a strong temporary password"
+                    >
+                      Suggest one
                     </button>
                   </div>
-                </label>
+                )}
                 <p className="au__cred-note">
-                  At least 6 characters — the new user can change it after signing in, or reset it from the sign-in page themselves.
+                  {useTempPassword
+                    ? 'Both routes reach them: your temporary password (share it privately) and the emailed one-time link. The new user changes or replaces the password anytime from their Security & privacy page.'
+                    : 'Only the email is needed. The new user gets an email with a one-time link to set their password, and can fill in their name on their Profile page.'}
                 </p>
               </div>
             </div>
           </div>
 
           <div className="au__foot">
-            <p>A welcome email is sent when the mail service is configured — otherwise share the password directly.</p>
+            <p>
+              {useTempPassword
+                ? 'Both routes reach the inbox: the temporary password travels privately, and a one-time set-password link is emailed when the mail service is configured.'
+                : 'A welcome email with a one-time set-password link is sent when the mail service is configured — otherwise use "Resend invite" on the new user\'s row after creating them.'}
+            </p>
             <button className="btn btn--primary" type="submit" disabled={busy}>
               {busy ? 'Creating...' : (<><Icon name="plus" size={13} /> Create User</>)}
             </button>
@@ -524,37 +691,11 @@ export default function Users() {
                     <td>{u.email}</td>
                     <td>
                       <span className={`role-badge role-badge--${u.role}`}>{u.role}</span>
-                      <select
-                        className="input input--sm"
-                        style={{ marginLeft: 8, maxWidth: 130 }}
-                        aria-label={`Change role for ${u.email}`}
-                        value={u.role}
-                        disabled={roleBusyId === u.id || rowArchived}
-                        onChange={(e) => handleRoleChange(u.id, e.target.value as UserRole, u.email)}
-                      >
-                        <option value="admin">Admin</option>
-                        <option value="manager">Manager</option>
-                        <option value="user">Faculty</option>
-                      </select>
                     </td>
                     <td>
-                      {u.role === 'admin' ? (
-                        <span className="users-program-chip users-program-chip--none">All programs</span>
-                      ) : (
-                        <select
-                          className="input input--sm"
-                          style={{ maxWidth: 130 }}
-                          aria-label={`Assign program for ${u.email}`}
-                          value={assigned?.id ?? ''}
-                          disabled={programBusyId === u.id || programs.length === 0 || rowArchived}
-                          onChange={(e) => handleProgramChange(u.id, e.target.value, u.email)}
-                        >
-                          <option value="">None</option>
-                          {programs.map((p) => (
-                            <option key={p.id} value={p.id}>{p.code}</option>
-                          ))}
-                        </select>
-                      )}
+                      <span className={u.role === 'admin' ? 'users-program-chip users-program-chip--none' : 'users-program-chip'}>
+                        {u.role === 'admin' ? 'All programs' : (assigned?.code ?? 'None')}
+                      </span>
                     </td>
                     <td>{new Date(u.created_at).toLocaleDateString()}</td>
                     <td>
@@ -564,7 +705,7 @@ export default function Users() {
                             <button
                               className="btn btn--ghost btn--sm"
                               onClick={() => openEdit(u)}
-                              title="Fix their name & nickname — the same fields their Profile page shows"
+                              title="Fix name, nickname, role & program — the dropdowns only appear here"
                             >
                               Edit
                             </button>
@@ -590,9 +731,17 @@ export default function Users() {
                             <button
                               className="btn btn--ghost btn--sm"
                               onClick={() => openEdit(u)}
-                              title="Fix their name & nickname — the same fields their Profile page shows"
+                              title="Fix name, nickname, role & program — the dropdowns only appear here"
                             >
                               Edit
+                            </button>
+                            <button
+                              className="btn btn--ghost btn--sm"
+                              disabled={resendBusyId === u.id}
+                              onClick={() => handleResendInvite(u.id, u.email)}
+                              title="Lost the invite? Emails them a fresh one-time link to set their password"
+                            >
+                              {resendBusyId === u.id ? 'Sending...' : (<><Icon name="mail" size={13} /> Resend invite</>)}
                             </button>
                             <button
                               className="btn btn--ghost btn--sm"
@@ -615,54 +764,68 @@ export default function Users() {
         )}
       </div>
 
-      {/* Fix profile — same modal the Programs page uses. Fields mirror the
-          Profile page's display-name editor (same caps, same nickname
-          normalization), so what the admin sets here is exactly what the
-          user could have set themselves. */}
+      {/* Edit account — the same modal the Programs page uses, scoped to
+          what an edit here may change: the ROLE and the PROGRAM they scope.
+          The identity fields print read-only so the admin can still tell
+          who the row is; name and nickname belong to the holder's Profile
+          page, and the academic pair keeps what the row records. */}
       {editingUser && (
         <div className="modal-overlay" onClick={closeEdit}>
           <div className="modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
             <div className="modal__header">
-              <h3>Edit profile</h3>
+              <h3>Edit account</h3>
               <p style={{ margin: '2px 0 0', fontSize: 12, color: '#64748b' }}>{editingUser.email}</p>
             </div>
             <form onSubmit={handleEditSubmit}>
               <div className="modal__body">
-                <div className="modal__grid-2">
+                <div style={{ fontSize: 12.5, color: '#475569', background: '#f8fafc', border: '1px solid #f1f5f9', borderRadius: 8, padding: '10px 12px', lineHeight: 1.6 }}>
+                  <div><strong style={{ color: '#334155' }}>Full name:</strong> {editingUser.full_name || '—'}</div>
+                  {editingUser.nickname && <div><strong style={{ color: '#334155' }}>Nickname:</strong> "{editingUser.nickname}"</div>}
+                  {editingUser.department && <div><strong style={{ color: '#334155' }}>Academic department:</strong> {editingUser.department}</div>}
+                  {editingUser.designation && <div><strong style={{ color: '#334155' }}>Position / designation:</strong> {editingUser.designation}</div>}
+                </div>
+                <div className="modal__grid-2" style={{ marginTop: 12 }}>
                   <label className="field" style={{ marginBottom: 0 }}>
-                    <span>Full name</span>
-                    <input
+                    <span>Role</span>
+                    <select
                       className="input input--sm"
-                      type="text"
-                      placeholder="Juan Dela Cruz"
-                      value={editForm.fullName}
-                      maxLength={NAME_MAX_LENGTH}
-                      onChange={(e) => setEditForm((f) => ({ ...f, fullName: e.target.value }))}
-                      required
-                    />
+                      aria-label={`Change role for ${editingUser.email}`}
+                      value={editForm.role}
+                      disabled={editBusy || !isActive(editingUser)}
+                      onChange={(e) => setEditForm((f) => ({ ...f, role: e.target.value as UserRole }))}
+                    >
+                      <option value="admin">Admin</option>
+                      <option value="manager">Manager</option>
+                      <option value="user">Faculty</option>
+                    </select>
                   </label>
                   <label className="field" style={{ marginBottom: 0 }}>
-                    <span>Nickname</span>
-                    <input
+                    <span>Program</span>
+                    <select
                       className="input input--sm"
-                      type="text"
-                      placeholder='optional — e.g. "Bebot"'
-                      autoComplete="off"
-                      value={editForm.nickname}
-                      maxLength={NICKNAME_MAX_LENGTH}
-                      onChange={(e) => setEditForm((f) => ({ ...f, nickname: e.target.value }))}
-                    />
+                      aria-label={`Assign program for ${editingUser.email}`}
+                      value={editForm.role === 'admin' ? '' : editForm.programId}
+                      disabled={editBusy || editForm.role === 'admin' || programs.length === 0 || !isActive(editingUser)}
+                      onChange={(e) => setEditForm((f) => ({ ...f, programId: e.target.value }))}
+                    >
+                      <option value="">{editForm.role === 'admin' ? 'All programs' : 'None'}</option>
+                      {programs.map((p) => (
+                        <option key={p.id} value={p.id}>{p.code} — {p.name}</option>
+                      ))}
+                    </select>
                   </label>
                 </div>
                 <p className="au__cred-note" style={{ marginTop: 10 }}>
-                  Reports and audit logs use the full name; the nickname shows in quotes. Clearing it removes the quoted name.
+                  This modal changes the role and the program only. The display name and the nickname are the holder's to set on their own Profile page.
+                  {editForm.role === 'admin' && ' Admins span every program — the assignment is cleared on save.'}
+                  {!isActive(editingUser) && ' This account is archived — restore it before changing its scope.'}
                 </p>
               </div>
               <div className="modal__footer">
                 <button type="button" className="btn btn--ghost btn--sm" onClick={closeEdit} disabled={editBusy}>
                   Cancel
                 </button>
-                <button type="submit" className="btn btn--primary btn--sm" disabled={editBusy || !editForm.fullName.trim()}>
+                <button type="submit" className="btn btn--primary btn--sm" disabled={editBusy}>
                   {editBusy ? 'Saving...' : 'Save changes'}
                 </button>
               </div>
