@@ -9,6 +9,37 @@
 export const normalizeCode = (code: string) =>
   code.trim().toUpperCase().replace(/[\s\-–—._/,]+/g, '')
 
+// ── Standing-typed prerequisites ──
+// Some prerequisites name a classification, not a subject: "3rd Yr. Standing",
+// "3rd Yr Standing", "3rd Year Standing", "4th Yr Standing". Normalized they
+// all collapse to one shape ("3RDYRSTANDING"), so a typed token is enough to
+// recognize every spelling the courses table actually stores. Returns the
+// standing year (1–6) when the token IS a standing requirement, null when it
+// is an ordinary course code. Together with everythingTakenPrereq — the two
+// make up the standing family — the curriculum maps expand a member into
+// connector lines from the column immediately LEFT of the dependent subject's
+// own column, with the Summer-left carve-out spelled out over there.
+export const standingPrereqYear = (token: string): number | null => {
+  const m = normalizeCode(token).match(/^(\d+)(?:ST|ND|RD|TH)?(?:YR|YEARS?)STANDING$/)
+  if (!m) return null
+  const year = Number(m[1])
+  return year >= 1 && year <= 6 ? year : null
+}
+
+// And some skip the classification and demand the whole program up front:
+// IT44 (On-Job-Training) records "100% of the Profession Subjects are Taken"
+// — the DB spells it "Profession", and both that and "Professional" must be
+// caught. Same lenient recognition as standingPrereqYear (normalized first,
+// so spacing, periods and commas don't matter). As a member of the standing
+// family it obeys the same expansion: lines from the column immediately
+// LEFT of the dependent's own column — for IT44 that is the Yr4·S1 cohort
+// (IT41, IT42, IT43), refined 2026-11-09 away from the earlier
+// everything-before-me version.
+export const everythingTakenPrereq = (token: string): boolean => {
+  const norm = normalizeCode(token)
+  return norm.startsWith('100') && norm.includes('PROFESSION') && norm.includes('SUBJECTS') && norm.includes('TAKEN')
+}
+
 // ── Pre-/co-requisite reference helpers shared by the report and the graph ──
 // References are free text ("IT13", "IT13 - Fundamentals of Programming 2"),
 // so each token is resolved to "CODE - Title" from the loaded course list and
@@ -95,4 +126,19 @@ export const cloMatchesSubject = (cloCourse: string, subjectKey: string) => {
     .map((s) => normalizeCode(s))
     .filter(Boolean)
   return tokens.includes(subjectKey)
+}
+
+// ── CLO display names ──
+// A CLO's stored code is the bare digit run ("1") — the create/edit form
+// draws "CLO" as the field's visual prefix (clo-code-input__prefix) — so
+// every reader that names an outcome composes the family name here instead
+// of printing the raw column: "CLO1 — IT20 — Data Structures and Algorithm",
+// not "1 — IT20 — …". Older hand-typed rows may already spell the family
+// ("Clo1", "CLO-2"); those print exactly what is on record. Empty in,
+// empty out — the caller picks its own em-dash fallback.
+export const cloLabel = (code: string | null | undefined): string => {
+  const raw = (code ?? '').trim()
+  if (!raw) return ''
+  const digits = /^(?:CLO[-\s.]*)?(\d+)$/i.exec(raw)
+  return digits ? `CLO${digits[1]}` : raw
 }

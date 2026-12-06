@@ -31,13 +31,13 @@ import type {
   ChedMemoOrder,
 } from '../../services/database'
 import SuggestionInput, { type SuggestionOption } from '../../components/SuggestionInput'
-import { rankClosestPos, type PoText, type RankedPo } from '../../utils/poMatch'
+import { rankClosestPos, realContentTokens, type PoText, type RankedPo } from '../../utils/poMatch'
 import { rankSemantic, preloadSemantic } from '../../utils/poSemantic'
-import { fuseRanked, toRelative } from '../../utils/poRank'
+import { fuseRanked } from '../../utils/poRank'
 import { pickedBefore, recordPick, recordRejection, draftSig } from '../../utils/poMemory'
 import SyllabusReport from '../../components/SyllabusReport'
 import { splitReportPos, buildGroups, outcomeCodeKey, type PoGroup } from '../../utils/report'
-import { normalizeCode, cloMatchesSubject } from '../../utils/courseCodes'
+import { normalizeCode, cloLabel, cloMatchesSubject } from '../../utils/courseCodes'
 import { downloadSyllabusPdf } from '../../utils/syllabusPdf'
 import { reportFileName } from '../../utils/download'
 
@@ -71,7 +71,7 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
     deleteFn: deleteCourseLearningOutcomeStandalone,
     scope: 'Course Learning Outcome',
   })
-  const { items, loading, error, message, busy, handleCreate, handleUpdate, handleToggleStatus } = crud
+  const { items, loading, error, message, busy, handleCreate, handleUpdate, handleToggleStatus, handleDelete } = crud
 
   const [poSuggestions, setPoSuggestions] = useState<SuggestionOption[]>([])
   const [poTexts, setPoTexts] = useState<PoText[]>([])
@@ -95,6 +95,10 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
   const [viewMode, setViewMode] = useViewMode('cqi.viewMode.clo')
   // Bumps to re-render fused lists after local reject/memory writes.
   const [memTick, setMemTick] = useState(0)
+  // ✕ hides the chip immediately for this page session — rejection memory
+  // still demotes it for later drafts (poRank fusion reads it). Keyed per
+  // form ("create"/"edit") so each form's list tracks independently.
+  const [hiddenPos, setHiddenPos] = useState<Record<string, boolean>>({})
   // Course syllabus reader: the card's eye button opens the linked subject's
   // full syllabus document — the same printable report Generate Map
   // renders, in a scrollable overlay with PDF / Word downloads.
@@ -371,7 +375,12 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
   // Bulk align: fused top-1 for visible filtered CLOs with empty PO.
   const bulkTargets = visible.filter((i) => !(i.title ?? '').trim() && (i.description ?? '').trim())
     .map((i) => {
-      const [top] = fuseRanked(i.description ?? '', rankClosestPos(i.description ?? '', poTexts, Math.max(1, poTexts.length)), null, poTexts, 1)
+      const raw = i.description ?? ''
+      // Same real-word floor as the interactive chips — bulk never applies a
+      // suggestion to a description that is too short or letter salad.
+      const [top] = suggestable(raw)
+        ? fuseRanked(raw, rankClosestPos(raw, poTexts, Math.max(1, poTexts.length)), null, poTexts, 1)
+        : []
       return { item: i, top }
     })
     .filter((t) => t.top && t.top.score > 0)
@@ -396,10 +405,11 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
     if (sig) void recordPoFeedback(sig, code, 'picked')
     setMemTick((t) => t + 1)
   }
-  const logReject = (draft: string, code: string) => {
+  const logReject = (draft: string, formKey: 'create' | 'edit', code: string) => {
     recordRejection(draft, code)
     const sig = draftSig(draft)
     if (sig) void recordPoFeedback(sig, code, 'rejected')
+    setHiddenPos((h) => ({ ...h, [`${formKey}:${code}`]: true }))
     setMemTick((t) => t + 1)
   }
 
@@ -415,23 +425,38 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
   // keyword ranker, so nothing renders — chips or the no-match hint — until
   // the description reaches DRAFT_MIN characters. The semantic engine
   // shares this floor.
-  const DRAFT_MIN = 15
-  const createClosest = form.description.trim().length >= DRAFT_MIN
+  const DRAFT_MIN = 35
+  // A second, stricter floor: the semantic engine scores similarity for ANY
+  // text, so letter salad ("sdasdsdfsjdv…", "adhiucsfviurhvusvnseic") used to
+  // squeeze out chips at full length. Suggestions only compute when the draft
+  // carries at least MIN_REAL_WORDS English-shaped tokens (utils/poMatch.ts
+  // realContentTokens); salad gets its own honest hint instead of fake scores.
+  const MIN_REAL_WORDS = 2
+  const suggestable = (draft: string) =>
+    draft.trim().length >= DRAFT_MIN && realContentTokens(draft).length >= MIN_REAL_WORDS
+  const mushy = (draft: string) =>
+    draft.trim().length >= DRAFT_MIN && realContentTokens(draft).length < MIN_REAL_WORDS
+  const MUSH_HINT =
+    'The description is mostly random letters — write the outcome in plain English (e.g. "Design and implement a secure login module").'
+  const createClosest = suggestable(form.description)
     ? rankClosestPos(form.description, poTexts, Math.max(3, poTexts.length))
     : []
-  const editClosest = editForm.description.trim().length >= DRAFT_MIN
+  const editClosest = suggestable(editForm.description)
     ? rankClosestPos(editForm.description, poTexts, Math.max(3, poTexts.length))
     : []
   // Hybrid fusion: keyword + semantic + exact-phrase + Bloom + click memory.
   // memTick re-runs fusion after local reject/memory writes (read sync).
   void memTick
+  // Rejected chips leave the filtered list before rendering — remove them
+  // all and the row falls back to the no-match hint. Chips show just the PO
+  // code (the b05 style): no bar, no body text. Auto-fill reads the same
+  // filtered lists, so a removed chip never auto-fills either.
   const createShown = fuseRanked(form.description, createClosest, createSemantic, poTexts, 3)
+    .filter((r) => !hiddenPos[`create:${r.code}`])
   const editShown = fuseRanked(editForm.description, editClosest, editSemantic, poTexts, 3)
-  // Bars stay on a relative scale (top suggestion paints the full bar); the
-  // chip label itself shows only the PO code — no percentages on screen.
-  // All gates still read the raw lists.
-  const createDisplay = toRelative(createShown)
-  const editDisplay = toRelative(editShown)
+    .filter((r) => !hiddenPos[`edit:${r.code}`])
+  const createDisplay = createShown
+  const editDisplay = editShown
 
   // Warm the semantic model in the background once the page settles, so by
   // the time faculty type a description the premium re-rank is already live.
@@ -445,7 +470,7 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
   // Debounced semantic re-rank for the create-form description.
   useEffect(() => {
     const draft = form.description.trim()
-    if (draft.length < DRAFT_MIN || poTexts.length === 0) { setCreateSemantic(null); return }
+    if (!suggestable(draft) || poTexts.length === 0) { setCreateSemantic(null); return }
     let cancelled = false
     const t = setTimeout(() => {
       rankSemantic(draft, poTexts, 3).then((res) => {
@@ -459,7 +484,7 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
   // Debounced semantic re-rank for the edit-form description.
   useEffect(() => {
     const draft = editForm.description.trim()
-    if (editingId === null || draft.length < DRAFT_MIN || poTexts.length === 0) { setEditSemantic(null); return }
+    if (editingId === null || !suggestable(draft) || poTexts.length === 0) { setEditSemantic(null); return }
     let cancelled = false
     const t = setTimeout(() => {
       rankSemantic(draft, poTexts, 3).then((res) => {
@@ -554,20 +579,13 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
           {editDisplay.map((r) => (
             <span key={r.code} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
               <button type="button" className="btn btn--ghost btn--sm"
-                style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'stretch', gap: 3 }}
                 title={r.label}
                 onClick={() => { logPick(editForm.description, r.code); setEditForm((f) => ({ ...f, programOutcomes: appendPo(f.programOutcomes, r.code) })) }}>
-                <span>{r.code}</span>
-                <span aria-hidden="true" style={{ height: 3, borderRadius: 999, background: '#f1f5f9', overflow: 'hidden' }}>
-                  <span style={{
-                    display: 'block', height: '100%', width: `${Math.min(100, r.shown)}%`,
-                    background: r.raw >= 60 ? '#16a34a' : r.raw >= 30 ? '#d97706' : '#94a3b8',
-                  }} />
-                </span>
+                {r.code}
               </button>
-              <button type="button" className="btn btn--ghost btn--sm" title={`Not this PO for this description`}
-                aria-label={`Reject ${r.code} for this description`}
-                onClick={() => logReject(editForm.description, r.code)}>✕</button>
+              <button type="button" className="btn btn--ghost btn--sm" title={`Remove this ${r.code} suggestion`}
+                aria-label={`Remove the ${r.code} suggestion for this description`}
+                onClick={() => logReject(editForm.description, 'edit', r.code)}>✕</button>
             </span>
           ))}
         </div>
@@ -575,7 +593,9 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
         <div style={{ fontSize: 12, color: '#64748b', margin: '6px 0' }}>
           {poTexts.length === 0
             ? 'No Curriculum Mapping outcomes yet — add them on the Program Outcomes page first.'
-            : 'No close match — try words like design, develop, evaluate, or pick manually above.'}
+            : mushy(editForm.description)
+              ? MUSH_HINT
+              : 'No close match — try words like design, develop, evaluate, or pick manually above.'}
         </div>
       )}
       {autoEditFor.current === editForm.description && editForm.programOutcomes.trim() && (
@@ -724,20 +744,13 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
               {createDisplay.map((r) => (
                 <span key={r.code} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
                   <button type="button" className="btn btn--ghost btn--sm"
-                    style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'stretch', gap: 3 }}
                     title={r.label}
                     onClick={() => { logPick(form.description, r.code); setForm((f) => ({ ...f, programOutcomes: appendPo(f.programOutcomes, r.code) })) }}>
-                    <span>{r.code}</span>
-                    <span aria-hidden="true" style={{ height: 3, borderRadius: 999, background: '#f1f5f9', overflow: 'hidden' }}>
-                      <span style={{
-                        display: 'block', height: '100%', width: `${Math.min(100, r.shown)}%`,
-                        background: r.raw >= 60 ? '#16a34a' : r.raw >= 30 ? '#d97706' : '#94a3b8',
-                      }} />
-                    </span>
+                    {r.code}
                   </button>
-                  <button type="button" className="btn btn--ghost btn--sm" title={`Not this PO for this description`}
-                    aria-label={`Reject ${r.code} for this description`}
-                    onClick={() => logReject(form.description, r.code)}>✕</button>
+                  <button type="button" className="btn btn--ghost btn--sm" title={`Remove this ${r.code} suggestion`}
+                    aria-label={`Remove the ${r.code} suggestion for this description`}
+                    onClick={() => logReject(form.description, 'create', r.code)}>✕</button>
                 </span>
               ))}
             </div>
@@ -747,7 +760,9 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
             <span style={{ fontSize: 12, color: '#64748b' }}>
               {poTexts.length === 0
                 ? 'No Curriculum Mapping outcomes yet — add them on the Program Outcomes page first.'
-                : 'No close match — try words like design, develop, evaluate, or pick manually above.'}
+                : mushy(form.description)
+                  ? MUSH_HINT
+                  : 'No close match — try words like design, develop, evaluate, or pick manually above.'}
             </span>
           </div>
         )}
@@ -905,7 +920,7 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
                   {editingId === item.id ? renderEdit() : (
                     <>
                       <div className="resource-card__body">
-                        <h4>{item.code} — {item.course || 'No course'}{courseTitleByCode(item.course) ? ` — ${courseTitleByCode(item.course)}` : ''}</h4>
+                        <h4>{cloLabel(item.code) || '—'} — {item.course || 'No course'}{courseTitleByCode(item.course) ? ` — ${courseTitleByCode(item.course)}` : ''}</h4>
                         {item.description && <p>{item.description}</p>}
                         <div style={{ fontSize: 12.5, background: '#f8fafc', border: '1px solid #f1f5f9', borderRadius: 8, padding: '8px 10px', color: '#475569', marginTop: 6 }}>
                           <strong style={{ color: '#64748b' }}>POs:</strong> {item.title || '—'}
@@ -920,6 +935,11 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
                         <button className={`btn btn--sm ${isActive(item) ? 'btn--ghost' : 'btn--primary'}`} onClick={() => handleToggleStatus(item, `clo.${isActive(item) ? 'archived' : 'restored'}`)} disabled={busy || !!editingId} title={isActive(item) ? 'Archive' : 'Restore'}>
                           <Icon name={isActive(item) ? 'archive' : 'restore'} size={13} />
                         </button>
+                        {(!isActive(item)) && (
+                          <button className="btn btn--danger btn--sm" onClick={() => handleDelete(item.id, 'clo.deleted', item)} disabled={busy || !!editingId} title="Delete">
+                            <Icon name="trash" size={13} />
+                          </button>
+                        )}
                       </div>
                     </>
                   )}
@@ -933,7 +953,7 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
                   {editingId === item.id ? renderEdit() : (
                     <>
                       <div className="program-card__top">
-                        <span className="program-card__code">{item.code}</span>
+                        <span className="program-card__code">{cloLabel(item.code) || '—'}</span>
                         <span className="program-card__status" style={{ background: '#f1f5f9', color: '#64748b', fontSize: 11, padding: '3px 8px', borderRadius: 999 }}>{item.course || '—'}{courseTitleByCode(item.course) ? ` — ${courseTitleByCode(item.course)}` : ''}</span>
                         <span className={`program-card__status ${isActive(item) ? 'program-card__status--active' : 'program-card__status--archived'}`}>
                           <span className="program-card__status-dot" />{isActive(item) ? 'Active' : 'Archived'}
@@ -949,6 +969,11 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
                         <button className={`btn btn--sm ${isActive(item) ? 'btn--ghost' : 'btn--primary'}`} onClick={() => handleToggleStatus(item, `clo.${isActive(item) ? 'archived' : 'restored'}`)} disabled={busy || !!editingId} title={isActive(item) ? 'Archive' : 'Restore'}>
                           <Icon name={isActive(item) ? 'archive' : 'restore'} size={13} />
                         </button>
+                        {(!isActive(item)) && (
+                          <button className="btn btn--danger btn--sm" onClick={() => handleDelete(item.id, 'clo.deleted', item)} disabled={busy || !!editingId} title="Delete">
+                            <Icon name="trash" size={13} />
+                          </button>
+                        )}
                       </div>
                     </>
                   )}

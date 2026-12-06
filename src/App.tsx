@@ -9,7 +9,7 @@
 //   Dashboard, Program, CHED Memorandum Orders, Strategic Goals,
 //   Program Educational Objectives, Program Outcomes,
 //   Curriculum, Course Learning Outcomes, Subject Graph,
-//   Curriculum Report (View), Reports, Users & Accounts, Activity Logs,
+//   View Syllabus (View), Reports, Users & Accounts, Activity Logs,
 //   Profile
 //
 // Manager role pages (sidebar order):
@@ -73,7 +73,7 @@ const NAV: Record<UserRole, NavItem[]> = {
     { id: 'program-outcomes', label: 'Program Outcomes' },
     { id: 'curriculum', label: 'Curriculum' },
     { id: 'subject-view', label: 'Generate Map' },
-    { id: 'view', label: 'Curriculum Report' },
+    { id: 'view', label: 'View Syllabus' },
     { id: 'users', label: 'Users & Accounts' },
     { id: 'activity-logs', label: 'Activity Logs' },
     { id: 'profile', label: 'Profile' },
@@ -237,6 +237,12 @@ function App() {
   // session lands in the app shell without ever passing through the Login
   // form's own archived check.
   const [signOutNotice, setSignOutNotice] = useState<string | null>(null)
+
+  // One-shot request from the dead-link screen: reopen the sign-in card on
+  // its "Forgot password" view so a fresh link is self-service too. Login
+  // consumes the flag on mount (its view state moves on), so the next plain
+  // visit shows Sign in again.
+  const [forgotRequested, setForgotRequested] = useState(false)
 
   // Failed auth returns. A bounced OAuth round-trip or a dead recovery link
   // lands back on this origin carrying ?error= / #error_description= in the
@@ -444,12 +450,22 @@ function App() {
         onBackToLogin={() => {
           setExpiredResetLink(false)
         }}
+        onResendLink={() => {
+          setExpiredResetLink(false)
+          setForgotRequested(true)
+        }}
       />
     )
   }
 
   if (!session) {
-    return <Login notice={signOutNotice ?? oauthNotice} />
+    return (
+      <Login
+        notice={signOutNotice ?? oauthNotice}
+        forgotRequested={forgotRequested}
+        onForgotHandled={() => setForgotRequested(false)}
+      />
+    )
   }
 
   // Mid-recovery → the Set-a-new-password screen alone, with no app shell and

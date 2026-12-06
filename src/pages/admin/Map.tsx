@@ -54,7 +54,7 @@ import type {
   StrategicGoal,
   ChedMemoOrder,
 } from '../../services/database'
-import { normalizeCode, cloMatchesSubject } from '../../utils/courseCodes'
+import { normalizeCode, cloMatchesSubject, cloLabel, standingPrereqYear, everythingTakenPrereq } from '../../utils/courseCodes'
 import { splitReportPos, buildGroups, isManagerCmCategory, isManagerOutcome, outcomeCodeKey } from '../../utils/report'
 import { reportFileName } from '../../utils/download'
 import { downloadSyllabusPdf } from '../../utils/syllabusPdf'
@@ -316,6 +316,11 @@ export default function SubjectView() {
   // it by prerequisite connectors — its unlocks and its dependents — and
   // fades the rest (see the connector block in renderCurriculumMap).
   const [mapFocusId, setMapFocusId] = useState<string | null>(null)
+  // The curriculum map's prerequisite-wire switch (added 2026-11-09): one
+  // press clears every amber connector off the drawing, another brings them
+  // back — dots and columns stay put, and the press-to-reveal spotlight
+  // keeps chasing chains dot-by-dot over the clean canvas.
+  const [showMapPrereqs, setShowMapPrereqs] = useState(true)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [dlOpen, setDlOpen] = useState(false)
   const [dlFormat, setDlFormat] = useState<'pdf' | 'docx'>('pdf')
@@ -1006,7 +1011,7 @@ export default function SubjectView() {
       for (const clo of subjectClos) {
         const cloNode: GraphNodeData = {
           id: `clo-${clo.id}`,
-          code: clo.code,
+          code: cloLabel(clo.code) || clo.code,
           title: clo.description || clo.code,
           kind: 'clo',
           placeholder: false,
@@ -1147,7 +1152,7 @@ export default function SubjectView() {
       for (const clo of linkedClos) {
         const cloNode: GraphNodeData = {
           id: `clo-${clo.id}`,
-          code: clo.code,
+          code: cloLabel(clo.code) || clo.code,
           title: clo.description || clo.title || clo.code,
           kind: 'clo',
           placeholder: false,
@@ -1638,6 +1643,14 @@ export default function SubjectView() {
     return { pos: map.pos }
   }, [datasets, rootType, selectedCurriculum, buildCurriculumMapModel])
 
+  // The picked PO's full record (code + official text) for the description
+  // strip under the map selects — empty when "— All outcomes —" is chosen or
+  // when the filters aren't on the page at all (any non-curriculum root).
+  const selectedMapPo = useMemo(() => {
+    if (rootType !== 'curriculum' || !mapPoId) return null
+    return mapFilterOptions.pos.find((p) => p.id === mapPoId) ?? null
+  }, [rootType, mapPoId, mapFilterOptions])
+
   // Unique node counts per kind once a graph is on screen (used in the legend).
   const graphStats = useMemo(() => {
     if (!datasets) return null
@@ -1945,11 +1958,13 @@ export default function SubjectView() {
       x: number
       y: number
       r: number
+      year?: number | null
+      sem?: number | null
       prereqCodes?: string[]
     }
 
     const COL_W = 200
-    const ROW_H = 46
+    const ROW_H = 120
     const MARGIN_X = 70
     const RULE_Y = 30
     const FIRST_ROW_Y = 58
@@ -2046,6 +2061,8 @@ export default function SubjectView() {
           x: x0,
           y: y0 + i * ROW_H,
           r: 7,
+          year: s.year,
+          sem: s.sem,
           prereqCodes: s.prereqCodes,
         })
       })
@@ -2079,12 +2096,22 @@ export default function SubjectView() {
         .attr('stroke', '#94a3b8').attr('stroke-width', 1).attr('vector-effect', 'non-scaling-stroke')
     }
 
-    // Prerequisite connectors: a solid amber line runs straight back from
-    // every subject dot to the dot that unlocks it, drawn under the dots so
-    // the nodes stay crisp above it. Only prerequisites that exist as dots
-    // on this map connect — a code belonging to another curriculum (or a
-    // typo) stays silent. When the PO filter dims a side, its connectors
-    // dim with it so the filtered view never draws loud links to ghosts.
+    // Prerequisite connectors. Two kinds of line share the solid amber look:
+    //
+    //  - CODE links run from every subject dot to the dot that unlocks it.
+    //    Only prerequisites that exist as dots on this map connect — a code
+    //    belonging to another curriculum (or a typo) stays silent.
+    //
+    //  - STANDING links: a token like "3rd Yr. Standing" is no subject code,
+    //    it is a classification — final-final 2026-11-09: a year-typed token
+    //    wires from every column of the standing year before the dependent's
+    //    own (IT38 ← Yr3·S1; the Summer pair ← Yr3·S1 + Yr3·S2); when the
+    //    dependent OPENS the standing year the band is the column immediately
+    //    left, so IT42/IT43 (Yr4·S1) take the Yr3·Summer cohort (IT40,
+    //    MATH31N) — "the 4th Yr Standing = all the 3rd-year Summer subjects";
+    //    IT44's "100% taken" stays on its immediate left (Yr4·S1). When the
+    //    PO filter dims a side, its connectors dim with it so the filtered
+    //    view never draws loud links to ghosts.
     //
     // Press-to-reveal: while a dot is focused (mapFocusId), its forward
     // prerequisite chain — pressed subject through everything it eventually
@@ -2092,12 +2119,43 @@ export default function SubjectView() {
     // connector and dot fades to a whisper.
     const dotByCode = new Map<string, MapNode>()
     for (const n of nodes) dotByCode.set(normalizeCode(n.code), n)
-    const prereqLinks: Array<{ from: MapNode; to: MapNode }> = []
+    const prereqLinks: Array<{ from: MapNode; to: MapNode; standing?: boolean }> = []
     for (const n of nodes) {
+      const nCol = n.year && n.sem ? colIndexOf(`y${n.year}s${n.sem}`) : -1
       for (const key of n.prereqCodes ?? []) {
         const target = dotByCode.get(key)
-        if (!target || target.id === n.id) continue
-        prereqLinks.push({ from: target, to: n })
+        if (target && target.id !== n.id) {
+          prereqLinks.push({ from: target, to: n })
+          continue
+        }
+        const bandYear = standingPrereqYear(key)
+        const isStandingBand = bandYear != null || everythingTakenPrereq(key)
+        if (!isStandingBand) continue
+        if (nCol < 1) continue
+        // Standing-family band (final-final, 2026-11-09): a year-typed token
+        // wires from EVERY column of the standing year lying before the
+        // dependent's own column — IT38 (Yr3·S2) ← Yr3·S1, and the Yr3·Summer
+        // pair ← Yr3·S1 + Yr3·S2 (the confirmed union). When that range is
+        // empty — the dependent OPENS the standing year, as IT42/IT43 do at
+        // Yr4·S1 — the band is the column IMMEDIATELY LEFT, which for them
+        // is the Yr3·Summer cohort (IT40, MATH31N): "the 4th Yr Standing =
+        // all the 3rd-year Summer subjects are connected". "100% taken"
+        // (IT44) keeps its immediate-left band (the Yr4·S1 cohort).
+        const bandEnd = nCol - 1
+        const bandStart =
+          bandYear != null ? colIndexOf(`y${bandYear}s1`) : nCol - 1
+        const emptyBand = colIndexOf(`y${n.year}s1`) === nCol
+        for (const src of nodes) {
+          if (src === n || !src.year || !src.sem) continue
+          const sCol = colIndexOf(`y${src.year}s${src.sem}`)
+          if (sCol < 0) continue
+          if (emptyBand) {
+            if (sCol !== nCol - 1) continue
+          } else if (sCol < bandStart || sCol > bandEnd) {
+            continue
+          }
+          prereqLinks.push({ from: src, to: n, standing: true })
+        }
       }
     }
     const focusNode = mapFocusId
@@ -2132,19 +2190,27 @@ export default function SubjectView() {
       if (focusPeerIds.has(d.id)) return d.dim ? 0.45 : 1
       return 0.12
     }
-    for (const { from, to } of prereqLinks) {
-      const dim = from.dim || to.dim
-      // A wire stays in the chain when BOTH ends are on the forward path —
-      // segments beyond the first hop don't touch the pressed dot directly
-      // but still carry the connection toward the chain's end.
-      const inChain = focusNode !== null && focusPeerIds.has(from.id) && focusPeerIds.has(to.id)
-      zoomGroup.append('line')
-        .attr('x1', from.x).attr('y1', from.y)
-        .attr('x2', to.x).attr('y2', to.y)
-        .attr('stroke', '#b45309')
-        .attr('stroke-width', inChain ? 2 : 1.25)
-        .attr('stroke-opacity', focusNode ? (inChain ? 0.95 : 0.05) : dim ? 0.2 : 0.75)
-        .attr('vector-effect', 'non-scaling-stroke')
+    // With the wire switch cleared the connectors skip the drawing entirely
+    // while the spotlight walk above stays intact — a pressed dot still
+    // rings its forward chain through the bare dots.
+    if (showMapPrereqs) {
+      for (const { from, to, standing } of prereqLinks) {
+        const dim = from.dim || to.dim
+        // A wire stays in the chain when BOTH ends are on the forward path —
+        // segments beyond the first hop don't touch the pressed dot directly
+        // but still carry the connection toward the chain's end.
+        const inChain = focusNode !== null && focusPeerIds.has(from.id) && focusPeerIds.has(to.id)
+        zoomGroup.append('line')
+          .attr('x1', from.x).attr('y1', from.y)
+          .attr('x2', to.x).attr('y2', to.y)
+          .attr('stroke', '#b45309')
+          // Standing bands run thinner and dimmer in the home state so the
+          // ~125 band wires never drown the ~20 code wires they share the page
+          // with — the whole net stays visible, just quieter.
+          .attr('stroke-width', inChain ? 2 : standing ? 1 : 1.25)
+          .attr('stroke-opacity', focusNode ? (inChain ? 0.95 : 0.05) : dim ? 0.2 : standing ? 0.3 : 0.75)
+          .attr('vector-effect', 'non-scaling-stroke')
+      }
     }
 
     // The Year · Semester header band lives in its own svg — the pinned strip
@@ -2227,7 +2293,7 @@ export default function SubjectView() {
       .attr('x', (d) => d.x)
       .attr('y', (d) => d.y - 13)
       .attr('text-anchor', 'middle')
-      .attr('font-size', '10px')
+      .attr('font-size', '12px')
       .attr('font-weight', '700')
       .attr('fill', '#0f172a')
       .attr('opacity', (d) => (focusNode ? (focusPeerIds.has(d.id) ? 1 : 0.12) : d.dim ? 0.25 : 1))
@@ -2275,7 +2341,7 @@ export default function SubjectView() {
       svg.on('click.mapfocus', null)
       zoomRef.current = null
     }
-  }, [containerSize, datasets, selectedCurriculum, mapPoId, buildCurriculumMapModel, mapFocusId])
+  }, [containerSize, datasets, selectedCurriculum, mapPoId, buildCurriculumMapModel, mapFocusId, showMapPrereqs])
 
   // Dual-root: subject mode (subject → curriculum / prereq / coreq / CLO → PO
   // → PEO/SG/CMO) or PO mode (PO → CLOs → subjects + PEO/SG/CMO), with the
@@ -2850,7 +2916,7 @@ export default function SubjectView() {
       rootType === 'subject' && selectedCourse
         ? { action: 'course.viewed', entity: 'course', entity_id: selectedCourse.id, label: `${selectedCourse.code} — ${selectedCourse.title}` }
         : rootType === 'clo' && selectedClo
-          ? { action: 'course_learning_outcome.viewed', entity: 'course_learning_outcome', entity_id: selectedClo.id, label: `${selectedClo.code} — ${selectedClo.description || ''}`.trim() }
+          ? { action: 'course_learning_outcome.viewed', entity: 'course_learning_outcome', entity_id: selectedClo.id, label: `${cloLabel(selectedClo.code) || selectedClo.code} — ${selectedClo.description || ''}`.trim() }
           : rootType === 'po' && selectedPo
             ? { action: 'program_outcome.viewed', entity: 'program_outcome', entity_id: selectedPo.id, label: `${selectedPo.code} — ${selectedPo.title}` }
             : rootType === 'peo' && selectedPeo
@@ -2902,7 +2968,7 @@ export default function SubjectView() {
   }
 
   const graphTitle = selectedCourse ? `${selectedCourse.code} — ${selectedCourse.title}`
-    : selectedClo ? `${selectedClo.code} — ${selectedClo.description || selectedClo.code}`
+    : selectedClo ? `${cloLabel(selectedClo.code) || selectedClo.code} — ${selectedClo.description || selectedClo.code}`
     : selectedPo ? `${selectedPo.code} — ${selectedPo.title || selectedPo.description}`
     : selectedPeo ? `${selectedPeo.code} — ${selectedPeo.title || selectedPeo.code}`
     : selectedSg ? `${selectedSg.code} — ${selectedSg.title || selectedSg.code}`
@@ -3432,42 +3498,53 @@ export default function SubjectView() {
                   one sticky control bar. */}
               <div className="subject-view__graph-controls">
               {rootType === 'curriculum' && (
-                <div className="subject-view__map-filters">
-                  <label>
-                    <b>1. Curriculum:</b>
-                    <select
-                      className="input input--sm"
-                      value={selectedCurriculumId ?? ''}
-                      onChange={(e) => {
-                        // A picker press is a manual pick: it may name a year
-                        // no subject carries, and it survives refreshes.
-                        manualPickRef.current = true
-                        setSelectedCurriculumId(e.target.value || null)
-                        // A fresh curriculum starts unfiltered; the page keeps
-                        // its fullscreen state since the map stays on screen.
-                        setMapPoId('')
-                        setMapCloId('')
-                      }}
-                    >
-                      {allCurricula.map((r) => (
-                        <option key={r.id} value={r.id}>{curriculumLabel(r)}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    <b>2. Program Outcomes (PO):</b>
-                    <select
-                      className="input input--sm"
-                      value={mapPoId}
-                      onChange={(e) => { setMapPoId(e.target.value); setMapCloId('') }}
-                    >
-                      <option value="">— All outcomes —</option>
-                      {mapFilterOptions.pos.map((p) => (
-                        <option key={p.id} value={p.id}>{poCode(p.code)}</option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
+                <>
+                  <div className="subject-view__map-filters">
+                    <label>
+                      <b>1. Curriculum:</b>
+                      <select
+                        className="input input--sm"
+                        value={selectedCurriculumId ?? ''}
+                        onChange={(e) => {
+                          // A picker press is a manual pick: it may name a year
+                          // no subject carries, and it survives refreshes.
+                          manualPickRef.current = true
+                          setSelectedCurriculumId(e.target.value || null)
+                          // A fresh curriculum starts unfiltered; the page keeps
+                          // its fullscreen state since the map stays on screen.
+                          setMapPoId('')
+                          setMapCloId('')
+                        }}
+                      >
+                        {allCurricula.map((r) => (
+                          <option key={r.id} value={r.id}>{curriculumLabel(r)}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      <b>2. Program Outcomes (PO):</b>
+                      <select
+                        className="input input--sm"
+                        value={mapPoId}
+                        onChange={(e) => { setMapPoId(e.target.value); setMapCloId('') }}
+                      >
+                        <option value="">— All outcomes —</option>
+                        {mapFilterOptions.pos.map((p) => (
+                          <option key={p.id} value={p.id}>{poCode(p.code)}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  {selectedMapPo && (
+                    /* The picked outcome's official text (the row's title in
+                       admin_program_outcomes) right where the picker lives,
+                       so the reader sees what the narrowed map is looking at
+                       without opening the manager's Program Outcomes page. */
+                    <p className="subject-view__po-desc" aria-live="polite">
+                      <b>{poCode(selectedMapPo.code)}:</b> {selectedMapPo.title}
+                    </p>
+                  )}
+                </>
               )}
               <div className="subject-view__graph-toolbar">
                 <h3 className="subject-view__graph-title">{graphTitle}</h3>
@@ -3494,6 +3571,17 @@ export default function SubjectView() {
                       </button>
                     </>
                   )}
+                  {rootType === 'curriculum' && (
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--sm"
+                      onClick={() => setShowMapPrereqs((v) => !v)}
+                      aria-pressed={!showMapPrereqs}
+                      title={showMapPrereqs ? 'Clear the amber prerequisite lines off the map' : 'Bring the prerequisite lines back'}
+                    >
+                      {showMapPrereqs ? 'Hide prereq lines' : 'Show prereq lines'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn btn--ghost btn--sm"
@@ -3505,6 +3593,14 @@ export default function SubjectView() {
                   </button>
                 </div>
               </div>
+              {/* The Year · Semester strip rides inside the control bar, so the
+                  pinning that keeps the filters and toolbar on screen keeps
+                  the strip with them — the wrap's overflow:hidden used to
+                  neutralize sticky on an in-box strip, and the labels silently
+                  scrolled away with the map in both panel and fullscreen. */}
+              {rootType === 'curriculum' && (
+                <svg ref={mapHeadRef} className="subject-view__map-head" viewBox="0 0 1878 44" />
+              )}
               </div>
               {graphHint && (
                 <p className="subject-view__graph-hint">{graphHint}{isFullscreen ? ' Press Esc to exit fullscreen.' : ''}</p>
@@ -3525,9 +3621,6 @@ export default function SubjectView() {
                 </div>
               )}
               <div className={`subject-view__graph-wrap${rootType === 'curriculum' ? ' subject-view__graph-wrap--scroll' : ''}`}>
-                {rootType === 'curriculum' && (
-                  <svg ref={mapHeadRef} className="subject-view__map-head" viewBox="0 0 10 10" />
-                )}
                 <svg ref={svgRef} className="subject-view__svg" />
               </div>
               <div ref={tooltipRef} className="subject-view__tooltip" />
