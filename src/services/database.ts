@@ -75,6 +75,15 @@ export interface ActivityDetails {
   // typed a starting password (shared privately), omitted for the default
   // email-link flow.
   mode?: string
+  // The subject code a CLO belongs to — the faculty history panel groups
+  // CLO actions by the subject they touch. The bare digit run of the CLO
+  // rides along on created entries.
+  course?: string
+  code?: string
+  // Field names an update touched — the payload diffed against the
+  // pre-update row, recorded so the modification history can say WHICH
+  // fields moved, not just that something did.
+  changes?: string[]
 }
 
 export interface ActivityLogEntry {
@@ -105,6 +114,10 @@ export interface Course {
     program_id: string | { id: string; code: string; name: string }
     curriculum_id: string | { id: string; code: string } | null
     instructor_id: string | { id: string; full_name: string | null; email: string } | null
+    /** Co-instructors through the course_instructors junction (028) — the
+     *  embed resolves each row's faculty profile; absent on databases
+     *  predating the co-teaching migration. */
+    course_instructors?: { id: string; faculty_id: { id: string; full_name: string | null; email: string } | null }[] | null
     prerequisite: string
     corequisite: string
     /**
@@ -532,7 +545,7 @@ export async function fetchCourses(): Promise<Course[]> {
   // than making the whole query fail.
   const { data, error } = await supabase
 .from('courses')
-      .select('*, program_id ( id, code, name ), curriculum_id ( id, code ), instructor_id ( id, full_name, email )')
+      .select('*, program_id ( id, code, name ), curriculum_id ( id, code ), instructor_id ( id, full_name, email ), course_instructors ( id, faculty_id ( id, full_name, email ) )')
       .order('code', { ascending: true })
   if (error) throw error
   return data
@@ -631,8 +644,59 @@ export async function assignCourseInstructor(courseId: string, instructorId: str
   // Assign (or unassign with null) the faculty user teaching a course.
   // RLS: managers and admins can update courses; the instructor profile
   // join resolves only where profiles RLS allows (own row, or all rows
-  // for manager/admin).
+  // for manager/admin). Sets the denormalized primary instructor.
   return updateCourse(courseId, { instructor_id: instructorId })
+}
+
+/** Add a faculty member as an instructor of a subject (co-teaching) —
+ *  one junction row; re-adding the same pair is a no-op. RLS lets
+ *  managers and admins write the junction. */
+export async function addCourseInstructor(courseId: string, facultyId: string): Promise<void> {
+  const { error } = await supabase
+    .from('course_instructors')
+    .insert({ course_id: courseId, faculty_id: facultyId })
+  if (error) {
+    if ((error as { code?: string }).code === '23505') return // already an instructor
+    throw error
+  }
+}
+
+/** Remove a faculty member from a subject's instructors. */
+export async function removeCourseInstructor(courseId: string, facultyId: string): Promise<void> {
+  const { error } = await supabase
+    .from('course_instructors')
+    .delete()
+    .eq('course_id', courseId)
+    .eq('faculty_id', facultyId)
+  if (error) throw error
+}
+
+/** Faculty edit of the subject's catalog DESCRIPTION (030): the SECURITY
+ *  DEFINER helper verifies the assignment server-side and updates only
+ *  the description column. */
+export async function updateAssignedCourseDescription(courseId: string, description: string): Promise<void> {
+  const { error } = await supabase.rpc('update_assigned_course_description', {
+    p_course_id: courseId,
+    p_description: description,
+  })
+  if (error) throw error
+}
+
+/**
+ * Hand many subjects to one faculty member in a single UPDATE (`id in (...)`),
+ * returning the updated rows so the caller can name each in the audit trail.
+ * The manager's multi-pick builds its whole term load as one press — one
+ * round trip instead of one per subject.
+ */
+export async function assignCourseInstructorsBulk(courseIds: string[], instructorId: string | null): Promise<Course[]> {
+  if (courseIds.length === 0) return []
+  const { data, error } = await supabase
+    .from('courses')
+    .update({ instructor_id: instructorId })
+    .in('id', courseIds)
+    .select()
+  if (error) throw error
+  return (data ?? []) as Course[]
 }
 
 export async function createCourse(payload: Partial<Course>): Promise<Course> {
@@ -1510,4 +1574,102 @@ export async function replaceTosTopics(
     )
     if (error) throw error
   }
+}
+
+// ---------- GRASPS performance tasks ----------
+//
+// The Generate GRASPS page's saved performance tasks: one row per document,
+// carrying the six GRASPS components as plain text. Private to their owner,
+// like TOS blueprints — migration 025 scopes every read and write to the
+// caller, so these functions never filter by user themselves and the page
+// never shows a colleague's task.
+
+/** One analytic-rubric criterion row: the criterion, its point value, and
+ *  the four performance-level descriptors (grasps_tasks.rubric, 034). */
+export interface GraspsRubricRow {
+  criteria: string
+  /** A number, or text such as a range ("18-20") — the heading sums it
+ *  only while every scored row is numeric. */
+  points: number | string | null
+  excellent: string
+  proficient: string
+  developing: string
+  beginning: string
+}
+
+export interface GraspsTaskRow {
+  id: string
+  user_id: string
+  code: string
+  title: string
+  task_type: string
+  /** Stored and kept in sync with semester + school_year on every write. */
+  term: string
+  semester: string | null
+  school_year: string | null
+  goal: string | null
+  role: string | null
+  audience: string | null
+  situation: string | null
+  product: string | null
+  standards: string | null
+  /** The analytic rubric (034); absent on rows saved before it. */
+  rubric?: GraspsRubricRow[] | null
+  status: 'active' | 'archived'
+  created_at: string
+  updated_at: string
+}
+
+/**
+ * The caller's tasks, oldest first, scoped by status the same way
+ * fetchTosExams is: 'active' for the page's default view, 'archived' for the
+ * Archive tab's count, 'all' when the panel needs both in one read.
+ */
+export async function fetchGraspsTasks(
+  status: 'active' | 'archived' | 'all' = 'active',
+): Promise<GraspsTaskRow[]> {
+  let query = supabase.from('grasps_tasks').select('*')
+  if (status !== 'all') query = query.eq('status', status)
+  const { data, error } = await query.order('created_at', { ascending: true })
+  if (error) throw error
+  return data as GraspsTaskRow[]
+}
+
+/** One task by id, scoped to its owner by RLS like every query here. */
+export async function fetchGraspsTask(id: string): Promise<GraspsTaskRow> {
+  const { data, error } = await supabase.from('grasps_tasks').select('*').eq('id', id).single()
+  if (error) throw error
+  return data as GraspsTaskRow
+}
+
+/**
+ * The owner is taken from the caller rather than trusted from the payload —
+ * the same contract createTosExam keeps, so a caller cannot claim another
+ * user's row by guessing the user_id column.
+ */
+export async function createGraspsTask(
+  payload: Partial<GraspsTaskRow>,
+  userId: string,
+): Promise<GraspsTaskRow> {
+  const { data, error } = await supabase
+    .from('grasps_tasks')
+    .insert({ ...payload, user_id: userId })
+    .select()
+    .single()
+  if (error) throw error
+  return data as GraspsTaskRow
+}
+
+export async function updateGraspsTask(
+  id: string,
+  updates: Partial<GraspsTaskRow>,
+): Promise<GraspsTaskRow> {
+  const { data, error } = await supabase
+    .from('grasps_tasks')
+    .update(updates)
+    .eq('id', id)
+    .select()
+    .single()
+  if (error) throw error
+  return data as GraspsTaskRow
 }
