@@ -31,7 +31,24 @@ export interface Profile {
   id: string
   email: string
   full_name: string | null
+  nickname: string | null
+  avatar_url: string | null
   role: UserRole
+  program_id: string | null
+  /**
+   * Soft delete ('active' | 'archived'). Optional because the column is a
+   * migration (008-archived-accounts.sql) a database may predate: absent
+   * columns come back undefined, which isActive() then reads as active —
+   * the same tolerance Course.year_level gets.
+   */
+  status?: string
+  /**
+   * Academic context (migration 013): admin-managed, shown read-only on the
+   * Profile page. Optional for the same reason `status` is — a database that
+   * predates the migration simply doesn't return the columns.
+   */
+  department?: string | null
+  designation?: string | null
   created_at: string
   updated_at: string
 }
@@ -129,6 +146,12 @@ export interface Resource {
     code: string | null
     description: string | null
     units: number | null
+    /**
+     * The school year's opening year (2026 for SY 2026-2027). Optional
+     * because the column is a migration (020) a database may predate; the
+     * map falls back to the year parsed out of the label when it is unset.
+     */
+    sy_start?: number | null
     status: string
     created_by: string | { full_name: string | null }
     created_at: string
@@ -166,7 +189,10 @@ export async function ensureProfile(user: User): Promise<Profile> {
   return data
 }
 
-export async function updateProfile(profileId: string, updates: Partial<Pick<Profile, 'full_name'>>): Promise<Profile> {
+export async function updateProfile(
+  profileId: string,
+  updates: Partial<Pick<Profile, 'full_name' | 'nickname' | 'avatar_url' | 'department' | 'designation'>>,
+): Promise<Profile> {
   const { data, error } = await supabase
     .from('profiles')
     .update(updates)
@@ -175,6 +201,46 @@ export async function updateProfile(profileId: string, updates: Partial<Pick<Pro
     .single()
   if (error) throw error
   return data
+}
+
+// ---------- Profile pictures (public 'avatars' bucket) ----------
+
+/** Max 2 MB — profile pictures are small squares; bigger files waste bandwidth. */
+const AVATAR_MAX_BYTES = 2 * 1024 * 1024
+
+/** Browser-sniffed types accepted by the uploader. */
+const AVATAR_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])
+
+/**
+ * Uploads the picture to the caller's own folder in the public 'avatars'
+ * bucket (never a service key, so storage RLS decides what they may write)
+ * and returns its public URL. The file name is fixed to 'avatar' so the
+ * folder holds exactly one current image, and the URL carries a version
+ * stamp so every browser refetches it after a replacement.
+ *
+ * Throws a human-readable Error for validation problems, so the page can
+ * show its message directly.
+ */
+export async function uploadAvatar(profileId: string, file: File): Promise<string> {
+  if (!AVATAR_TYPES.has(file.type)) {
+    throw new Error('Only PNG, JPG, or WebP images are allowed.')
+  }
+  if (file.size > AVATAR_MAX_BYTES) {
+    throw new Error('Profile pictures must be under 2 MB.')
+  }
+  const path = `${profileId}/avatar`
+  const { error } = await supabase!.storage
+    .from('avatars')
+    .upload(path, file, { upsert: true, contentType: file.type })
+  if (error) {
+    if (error.message.toLowerCase().includes('security')) {
+      throw new Error('Could not save the picture — the avatars storage bucket is missing its upload policy. Run migrations/005-profile-picture-and-nickname.sql.')
+    }
+    throw error
+  }
+  const { data } = supabase!.storage.from('avatars').getPublicUrl(path)
+  const separator = data.publicUrl.includes('?') ? '&' : '?'
+  return `${data.publicUrl}${separator}v=${Date.now()}`
 }
 
 export async function syncDemoRole(): Promise<UserRole | null> {
@@ -192,6 +258,37 @@ export async function fetchAllProfiles(): Promise<Profile[]> {
   return data
 }
 
+/**
+ * The same profile with the account's program join resolved.
+ *
+ * fetchAllProfilesWithProgram selects `program_id ( id, code, name )`, so an
+ * assigned account's program_id is an OBJECT, not the uuid — the same dual
+ * shape fetchCourses' join gives course.program_id. Admins, and accounts no
+ * one has assigned yet, hold program_id: null.
+ */
+export interface ProfileWithProgram extends Omit<Profile, 'program_id'> {
+  program_id: string | { id: string; code: string; name: string } | null
+}
+
+/** The assigned program of a fetched profile, when the join resolved a real
+    programs row — null for admins and the unassigned. */
+export function profileProgramOf(
+  profile: ProfileWithProgram,
+): { id: string; code: string; name: string } | null {
+  return typeof profile.program_id === 'object' && profile.program_id ? profile.program_id : null
+}
+
+/** Admin's Users & Accounts list: every profile with its program code,
+    name and id joined for display. Other callers keep plain fetchAllProfiles. */
+export async function fetchAllProfilesWithProgram(): Promise<ProfileWithProgram[]> {
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('*, program_id ( id, code, name )')
+    .order('full_name', { ascending: true })
+  if (error) throw error
+  return data
+}
+
 export async function updateUserRole(profileId: string, role: UserRole): Promise<Profile> {
   const { data, error } = await supabase
     .from('profiles')
@@ -201,6 +298,60 @@ export async function updateUserRole(profileId: string, role: UserRole): Promise
     .single()
   if (error) throw error
   return data
+}
+
+/** Assign an account to a program (profiles.program_id), or null to unassign.
+    Same direct pattern as updateUserRole — admins own these columns under
+    RLS, which lets the Users & Accounts table assign programs from its rows
+    for accounts that were registered before the column existed. */
+export async function updateUserProgram(profileId: string, programId: string | null): Promise<Profile> {
+  const { data, error } = await supabase
+    .from('profiles')
+    .update({ program_id: programId })
+    .eq('id', profileId)
+    .select()
+    .single()
+  if (error) throw error
+  return data
+}
+
+/**
+ * Archive an account (profiles.status = 'archived') or restore it.
+ *
+ * The auth user is deliberately untouched: the account stays fully
+ * restorable, nothing is ever lost, and the only thing an archived account
+ * loses is sign-in — Login refuses it while the status reads archived. The
+ * direct-update pattern matches updateUserRole: admins own these columns
+ * under RLS, and since migration 012 managers share the right for
+ * 'user'-role rows only (the guard trigger rejects any other column change
+ * from a manager).
+ */
+export async function updateUserStatus(
+  profileId: string,
+  status: 'active' | 'archived',
+): Promise<Profile> {
+  const { data, error } = await supabase
+    .from('profiles')
+    .update({ status })
+    .eq('id', profileId)
+    .select()
+    .single()
+  if (error) throw error
+  return data
+}
+
+/** The signed-in user's own profile status, for the Login guard. Only the
+    one row its owner may always read is selected (RLS "Users can view own
+    profile"), so it works for every role. null when no row exists yet — an
+    account created seconds ago is simply not archived. */
+export async function fetchOwnProfileStatus(userId: string): Promise<string | null> {
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('status')
+    .eq('id', userId)
+    .maybeSingle()
+  if (error) throw error
+  return data?.status ?? null
 }
 
 // Privileged account operations run through the admin-users Edge Function.
@@ -240,11 +391,18 @@ async function invokeAdminUsers(body: Record<string, unknown>): Promise<unknown>
   return data
 }
 
+/**
+ * Creates an account through the admin-users Edge Function.
+ * `programId` is admin-only and pairs with the manager/faculty roles —
+ * the Edge Function verifies the id against the programs table and
+ * clears it for admins, so the form can send what it picked as-is.
+ */
 export async function adminCreateUser(
   email: string,
   password: string,
   fullName: string,
-  role: UserRole
+  role: UserRole,
+  programId?: string | null,
 ): Promise<AdminCreateUserResult> {
   const data = (await invokeAdminUsers({
     action: 'create',
@@ -252,12 +410,29 @@ export async function adminCreateUser(
     password,
     fullName,
     role,
+    ...(programId ? { programId } : {}),
   })) as AdminCreateUserResult
   return data
 }
 
 export async function adminDeleteUser(userId: string): Promise<void> {
   await invokeAdminUsers({ action: 'delete', userId })
+}
+
+/** Emails an existing user a fresh one-time sign-in link (re-invite).
+ *  Admins may re-invite anyone but themselves; managers only faculty.
+ *  `inviteSent` is false when neither Resend nor the built-in mailer
+ *  accepted the send — the UI then points the admin at Resend invite again or
+ *  the Supabase dashboard's password editor (Authentication → Users). */
+export async function adminResendInvite(userId: string): Promise<{
+  ok?: boolean
+  email?: string
+  inviteSent?: boolean
+}> {
+  return (await invokeAdminUsers({
+    action: 'resend',
+    userId,
+  })) as { ok?: boolean; email?: string; inviteSent?: boolean }
 }
 
 // ---------- Resources (curriculum records) ----------
@@ -275,11 +450,12 @@ export async function createResource(
     code: string,
     description: string | null,
     units: number | null,
-    userId: string
+    userId: string,
+    syStart: number | null = null
   ): Promise<Resource> {
     const { data, error } = await supabase
     .from('resources')
-      .insert({ title: code, code, description, units, created_by: userId })
+      .insert({ title: code, code, description, units, sy_start: syStart, created_by: userId })
       .select()
       .single()
     if (error) throw error
@@ -288,7 +464,7 @@ export async function createResource(
 
 export async function updateResource(
   id: string,
-  updates: Partial<Pick<Resource, 'title' | 'code' | 'description' | 'units' | 'status'>>
+  updates: Partial<Pick<Resource, 'title' | 'code' | 'description' | 'units' | 'status' | 'sy_start'>>
 ): Promise<Resource> {
   const { data, error } = await supabase
     .from('resources')
@@ -754,6 +930,13 @@ export async function deleteProgramOutcomeStandalone(id: string): Promise<void> 
 
 export interface CourseLearningOutcomeStandalone {
   id: string
+  /**
+   * The faculty member who created the row. Optional because the column is
+   * a migration (009-private-clos.sql) a database may predate, and rows
+   * from before it are unowned. RLS scopes faculty reads to their own
+   * owner_id; managers and admins see every row.
+   */
+  owner_id?: string | null
   code: string
   course: string
   title: string
@@ -772,10 +955,36 @@ export async function fetchCourseLearningOutcomesStandalone(): Promise<CourseLea
   return data
 }
 
+/**
+ * The Generate Map's read of the outcome pool (migration 019): a SECURITY
+ * DEFINER function returns every row to the signed-in curriculum roles, so
+ * the Visualization shows each role the same connected tree. Deliberately
+ * separate from the table fetch above, whose owner-scoped RLS keeps the
+ * CLO page, dashboard figures and reports per-faculty. Rows are ordered by
+ * code inside the function, like the table fetch; callers filter actives.
+ */
+export async function fetchCourseLearningOutcomePoolForMap(): Promise<CourseLearningOutcomeStandalone[]> {
+  const { data, error } = await supabase.rpc('map_outcome_pool')
+  if (error) throw error
+  return data ?? []
+}
+
 export async function createCourseLearningOutcomeStandalone(payload: Partial<CourseLearningOutcomeStandalone>): Promise<CourseLearningOutcomeStandalone> {
+  // Ownership is stamped here, not left to the caller: every creator owns
+  // what they make, so the RLS policies can scope faculty visibility to
+  // their own rows ("a new user can't see another user's outcomes").
+  // The form payload never carries owner_id, so the spread cannot override it.
+  let ownerId: string | null = null
+  try {
+    const { data: userData } = await supabase.auth.getUser()
+    ownerId = userData.user?.id ?? null
+  } catch {
+    // An unowned insert is rejected by RLS with a readable permission
+    // error — better than a raw auth-service failure message here.
+  }
   const { data, error } = await supabase
     .from('admin_course_learning_outcomes')
-    .insert(payload)
+    .insert({ ...payload, owner_id: ownerId })
     .select()
     .single()
   if (error) throw error
@@ -1068,7 +1277,10 @@ export interface TosExamRow {
   code: string
   title: string
   exam_type: string
+  /** Stored and kept in sync with semester + school_year. */
   term: string
+  semester: string | null
+  school_year: string | null
   coverage: string | null
   prepared_by: string | null
   total_hours: number
@@ -1100,12 +1312,13 @@ export interface TosTopicRow {
 }
 
 /**
- * The signed-in user's blueprints, newest activity first. RLS already
- * restricts this to rows the caller owns, so no user filter is needed
- * here and adding one would only risk disagreeing with the policy.
- */
-/**
- * The caller's blueprints, newest-touched first.
+ * The caller's blueprints, in the order they were filed — oldest first.
+ *
+ * The panel below the editor reads as a record of what was built, so a new
+ * card appends at its bottom instead of jumping over the others, and a
+ * blueprint's place does not shift every time it is edited. RLS already
+ * restricts this to rows the caller owns, so no user filter is needed here
+ * and adding one would only risk disagreeing with the policy.
  *
  * `status` defaults to 'active' because that is what every caller wants: an
  * archived blueprint is out of the way, not deleted. Pass 'all' for the
@@ -1116,7 +1329,7 @@ export async function fetchTosExams(
 ): Promise<TosExamRow[]> {
   let query = supabase.from('tos_exams').select('*')
   if (status !== 'all') query = query.eq('status', status)
-  const { data, error } = await query.order('updated_at', { ascending: false })
+  const { data, error } = await query.order('created_at', { ascending: true })
   if (error) throw error
   return data as TosExamRow[]
 }
@@ -1137,6 +1350,22 @@ export async function createTosExam(
     .insert({ ...payload, user_id: userId })
     .select()
     .single()
+  if (error) throw error
+  return data as TosExamRow
+}
+
+/**
+ * One blueprint by id. RLS scopes the read to its owner like every other
+ * query here.
+ *
+ * Exists because the row a card is rendered from is the saved-blueprints
+ * panel's last snapshot, which can lag the newest autosave. The card editor
+ * and the page's editor both reload the row through this, so the form is
+ * always built from what the database actually holds rather than from a
+ * snapshot the next refresh has not arrived to correct.
+ */
+export async function fetchTosExam(id: string): Promise<TosExamRow> {
+  const { data, error } = await supabase.from('tos_exams').select('*').eq('id', id).single()
   if (error) throw error
   return data as TosExamRow
 }

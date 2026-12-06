@@ -62,12 +62,17 @@ import {
 import { buildMappingReport, chartableOutcomes, poLabel } from '../../utils/cloPoMapping'
 import type { PoOutcome } from '../../utils/alignment'
 import { normalizeCode } from '../../utils/courseCodes'
-import PoCoverageBars from '../../components/PoCoverageBars'
 import Icon from '../../components/icons'
-import type { IconName } from '../../components/icons'
 
 interface ReportsProps {
-  profile: { email?: string | null; role?: UserRole; full_name?: string | null }
+  profile: {
+    email?: string | null
+    role?: UserRole
+    full_name?: string | null
+    /** The account's program assignment (profiles.program_id), when its role
+        carries one — the report opens there before anything else. */
+    program_id?: string | null
+  }
   onNavigate?: (page: string) => void
 }
 
@@ -101,10 +106,23 @@ function currentSemester(today = new Date()): string {
   return today.getMonth() >= 5 && today.getMonth() <= 9 ? '1' : '2'
 }
 
-/** "2026 - 2027" from the starting year the column stores. */
-function ayLabel(v: number | null | undefined): string | null {
-  return v == null ? null : `${v} - ${v + 1}`
+/**
+ * How a course's stored year reads. The courses table now serves the OBE
+ * Curriculum Map's timetable, whose subjects carry a program year level
+ * (1st Year … 6th Year), so a small value reads that way. A four-digit value
+ * keeps the reading this table was originally keyed to — an academic year's
+ * starting year ("2026" displays as "AY 2026 - 2027").
+ */
+function courseYearLabel(v: number | null | undefined): string {
+  if (v == null) return ''
+  if (v < 100) return `${['1st', '2nd', '3rd'][v - 1] ?? `${v}th`} Year`
+  return `AY ${v} - ${v + 1}`
 }
+
+/** Stands in for program assignments the account may not carry yet, the way
+ *  the sidebar's PROGRAM_LOGO does: until every account is bound to its
+ *  program in the UI, BSIT is the program the system currently serves. */
+const FALLBACK_PROGRAM_CODE = 'BSIT'
 
 function Reports({ profile, onNavigate }: ReportsProps) {
   const [loading, setLoading] = useState(true)
@@ -141,13 +159,9 @@ function Reports({ profile, onNavigate }: ReportsProps) {
    */
   const [reportSemester] = useState(currentSemester())
 
-  // Where "View All Courses" leads: the courses page each role is actually
-  // allowed into -- the manager's course list, the admin's curriculum, which
-  // is where its programs and their courses live. A faculty reader has no
-  // courses page in their sidebar, so their footer stays inert text rather
-  // than a link that cannot go anywhere.
-  const courseListPage =
-    profile.role === 'manager' ? 'course' : profile.role === 'admin' ? 'curriculum' : null
+  // The signed-in account's program, read once per render as a scalar so the
+  // load callback's identity only moves when the assignment itself does.
+  const viewerProgramId = profile.program_id ?? null
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -172,25 +186,46 @@ function Reports({ profile, onNavigate }: ReportsProps) {
       setGoals(sg)
       setCmos(cmo)
       setCqi(cqiResult)
-      // Default to the first program; the selector below lets any role change it.
-      setProgramId((current) => current ?? p[0]?.id ?? null)
+      // The report opens on the viewer's own program, not on whatever row
+      // happens to sort first: an account with an assignment lands there,
+      // and otherwise on the program the system currently serves (BSIT).
+      // Admins are not program-bound — the selector stays free for them to
+      // audit any program; this only picks where it opens.
+      setProgramId((current) => {
+        if (current) return current
+        if (viewerProgramId && p.some((row) => row.id === viewerProgramId)) return viewerProgramId
+        const served = p.find((row) => (row.code ?? '').toUpperCase() === FALLBACK_PROGRAM_CODE)
+        return served?.id ?? p[0]?.id ?? null
+      })
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load the report.')
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [viewerProgramId])
 
   useEffect(() => { load() }, [load])
 
   const program = programs.find((p) => p.id === programId) ?? null
 
+  // Program-bound: the account's assignment is what got selected. When it
+  // truly did, the selector locks — the administrator already decided this
+  // account's scope, and switching it would report on data the account does
+  // not belong to. Unbound viewers (admins, accounts no one assigned yet)
+  // keep the selector free.
+  const programBound = Boolean(program && viewerProgramId && program.id === viewerProgramId)
+
   // ---- the dashboard, derived from the selected program ----
-  const singleProgram = programs.length === 1
   const anchors = useMemo(() => buildAnchors({ cmos, peos, goals }), [cmos, peos, goals])
+  // The outcome rows are institutional — one shared list of codes that every
+  // program's report reads. The engine therefore runs whenever rows exist,
+  // not only when the database holds exactly one program: the old
+  // singleProgram gate zeroed the chart the moment a second program row was
+  // recorded, leaving the PO Coverage panel stuck on "No program outcomes
+  // recorded yet" against a table full of rows.
   const outcomes: PoOutcome[] = useMemo(
-    () => (singleProgram ? poOutcomes(pos, anchors) : []),
-    [pos, anchors, singleProgram],
+    () => (pos.length > 0 ? poOutcomes(pos, anchors) : []),
+    [pos, anchors],
   )
   const summary = alignmentSummary(outcomes)
 
@@ -198,6 +233,16 @@ function Reports({ profile, onNavigate }: ReportsProps) {
     () => (program ? coursesInProgram(courses, program.id) : []),
     [courses, program],
   )
+
+  // Learning outcomes, scoped to the selected program. The standalone CLO
+  // table is global; without this filter a second program's outcomes would
+  // still count toward this report — including shared-course codes that
+  // match by text alone.
+  const programClos = useMemo(() => {
+    if (!program) return []
+    const codes = new Set(programCourseList.map((c) => normalizeCode(c.code)))
+    return clos.filter((cl) => codes.has(normalizeCode(cl.course)))
+  }, [program, programCourseList, clos])
 
   // Academic years this curriculum actually spans, once the term columns
   // carry data. Zero until then -- the tile keeps its fallback rather than
@@ -211,7 +256,7 @@ function Reports({ profile, onNavigate }: ReportsProps) {
   // outcome names. clo_po_matrix holds no rows and nothing writes to it, so this
   // reads the codes out of the learning outcomes themselves -- see
   // utils/cloPoMapping.ts for why that is narrow enough to trust.
-  const mapping = useMemo(() => buildMappingReport(clos, outcomes), [clos, outcomes])
+  const mapping = useMemo(() => buildMappingReport(programClos, outcomes), [programClos, outcomes])
   const charted = useMemo(() => chartableOutcomes(mapping), [mapping])
   // The course a learning outcome belongs to, as a code: the gaps panel and
   // the network's node labels resolve the learning outcomes' course text
@@ -229,8 +274,8 @@ function Reports({ profile, onNavigate }: ReportsProps) {
 
   // Per course: its outcomes, and how many of them reach a program outcome.
   const courseOutcomeRows = useMemo(
-    () => courseOutcomes(programCourseList, clos),
-    [programCourseList, clos],
+    () => courseOutcomes(programCourseList, programClos),
+    [programCourseList, programClos],
   )
   const coursesWithoutOutcomes = courseOutcomeRows.filter((r) => r.outcomeCount === 0)
   const coursesWithoutInstructor = programCourseList.filter((c) => !c.instructor_id)
@@ -246,6 +291,23 @@ function Reports({ profile, onNavigate }: ReportsProps) {
     }
     return byCourse
   }, [programCourseList, courseOutcomeRows, mapping])
+
+  // The coverage the tile headlines, defined the way a coordinator reads it:
+  // subjects, not learning outcomes. A subject counts when every learning
+  // outcome it holds names a program outcome — the "Mapped" badge in the
+  // summary table — so the headline number and the table's status column
+  // verify each other. Subjects without any learning outcome are not
+  // coverage; they stay in the denominator as the work still owed.
+  const subjectCoverage = useMemo(() => {
+    let fully = 0
+    for (const course of programCourseList) {
+      const roll = mappedByCourse.get(course.id)
+      if (roll && roll.total > 0 && roll.mapped === roll.total) fully += 1
+    }
+    const percent =
+      programCourseList.length === 0 ? 0 : Math.round((fully / programCourseList.length) * 100)
+    return { fully, total: programCourseList.length, percent }
+  }, [programCourseList, mappedByCourse])
 
   // The coverage rows no learning outcome reaches. The panels that showed
   // both sides of the gap are gone from the brief, so this count now lives on
@@ -346,7 +408,7 @@ function Reports({ profile, onNavigate }: ReportsProps) {
           semester: reportSemester,
           generated,
           reportId: `CQI-OVR-${stamp}`,
-          source: 'CQI Monitoring System',
+          source: 'LANTAW',
         },
         kpis: [
           { label: 'Total Programs', value: String(programs.length), sub: program!.code },
@@ -355,13 +417,17 @@ function Reports({ profile, onNavigate }: ReportsProps) {
             value: String(programCourseList.length),
             sub: yearsOffered ? `Across ${yearsOffered} year${yearsOffered === 1 ? '' : 's'}` : 'Across all academic years',
           },
-          { label: 'Total CLOs', value: String(clos.length), sub: 'From all courses' },
-          { label: 'Total POs', value: String(summary.outcomes), sub: 'Program Outcomes' },
-          { label: 'Total PEOs', value: String(peos.length), sub: 'Educational Objectives' },
+          {
+            label: "Total CLO's",
+            value: String(programClos.length),
+            sub: program ? `${program.code} courses` : 'From all courses',
+          },
+          { label: "Total PO's", value: String(summary.outcomes), sub: 'Program Outcomes' },
+          { label: "Total PEO's", value: String(peos.length), sub: 'Educational Objectives' },
           {
             label: 'Mapping Coverage',
-            value: mapping.totalClos === 0 ? '—' : `${mapping.coveragePercent}%`,
-            sub: `(${mapping.mappedClos} / ${mapping.totalClos} CLOs)`,
+            value: subjectCoverage.total === 0 ? '—' : `${subjectCoverage.percent}%`,
+            sub: `(${subjectCoverage.fully} / ${subjectCoverage.total} subjects)`,
             tone: 'good',
           },
           {
@@ -378,7 +444,7 @@ function Reports({ profile, onNavigate }: ReportsProps) {
             return {
               code: course.code,
               title: course.title || '—',
-              year: ayLabel(course.year_level) ?? academicYear,
+              year: course.year_level == null ? academicYear : courseYearLabel(course.year_level),
               semester: String(course.semester ?? reportSemester),
               clos: outcomeCount,
               status: statusBadge(roll).label,
@@ -411,7 +477,7 @@ function Reports({ profile, onNavigate }: ReportsProps) {
           })),
         },
         findings: [
-          `Mapping coverage is ${mapping.coveragePercent}% — ${mapping.mappedClos} of ${mapping.totalClos} learning outcomes name a program outcome.`,
+          `Mapping coverage is ${subjectCoverage.percent}% — ${subjectCoverage.fully} of ${subjectCoverage.total} subject(s) have every learning outcome mapped to a program outcome.`,
           weakest.length > 0
             ? `Lowest coverage: ${weakest.map((r) => `${poLabel(r.outcome.code)} at ${r.percent}%`).join(' and ')}.`
             : '',
@@ -467,10 +533,6 @@ function Reports({ profile, onNavigate }: ReportsProps) {
           </span>
           <div className="reports-banner__title">
             <h2>Overall Report</h2>
-            <p className="reports-banner__lead">
-              Comprehensive overview of curriculum mapping, outcomes alignment,
-              and continuous quality improvement.
-            </p>
             {program && (
               <p className="reports-banner__crumb">
                 {SCHOOL.institute} · {program.code} Program
@@ -504,8 +566,13 @@ function Reports({ profile, onNavigate }: ReportsProps) {
               <select
                 className="input reports-filter__select"
                 value={programId ?? ''}
-                disabled={loading || programs.length === 0}
+                disabled={loading || programs.length === 0 || programBound}
                 onChange={(e) => setProgramId(e.target.value)}
+                title={
+                  programBound
+                    ? "Assigned to you by the administrator — the report's program scope cannot be switched"
+                    : undefined
+                }
               >
                 {programs.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -549,145 +616,11 @@ function Reports({ profile, onNavigate }: ReportsProps) {
         </div>
       ) : (
         <>
-          {/* ---- KPI row ----
-              Eight tiles in one row, each with an icon, a figure and the
-              qualifier that makes the figure mean something -- a count on its
-              own ("33") invites the reader to assume it is the answer. */}
-          <div className="stat-grid stat-grid--2026 reports-kpis">
-            <KpiCard label="Total Programs" value={programs.length} sub={program.code} icon="cap" />
-            <KpiCard
-              label="Total Courses"
-              value={programCourseList.length}
-              sub={
-                yearsOffered
-                  ? `Across ${yearsOffered} year${yearsOffered === 1 ? '' : 's'}`
-                  : 'Across all academic years'
-              }
-              icon="book"
-            />
-            <KpiCard
-              label="Total CLOs"
-              value={clos.length}
-              sub="From all courses"
-              icon="doc"
-            />
-            <KpiCard
-              label="Total POs"
-              value={summary.outcomes}
-              sub="Program Outcomes"
-              icon="target"
-            />
-            <KpiCard
-              label="Total PEOs"
-              value={peos.length}
-              sub="Program Educational Objectives"
-              icon="people"
-            />
-            <KpiCard
-              label="Mapping Coverage"
-              value={mapping.totalClos === 0 ? '—' : `${mapping.coveragePercent}%`}
-              sub={`(${mapping.mappedClos}) / ${mapping.totalClos} CLOs`}
-              icon="checkCircle"
-              tone="good"
-            />
-            <KpiCard
-              label="Unmapped / Incomplete"
-              value={summary.unaligned + mapping.gaps.length}
-              sub="CLOs / Relationships"
-              icon="warning"
-              tone="warn"
-            />
-            <KpiCard
-              label="CQI Actions"
-              value={summary.unaligned + coursesWithoutOutcomes.length + coursesWithoutInstructor.length}
-              sub="Open Recommendations"
-              icon="actions"
-              tone="good"
-            />
-          </div>
-
-          {/* ---- panels: two columns, one row ----
-              The arrangement of the report brief: the mapping summary beside
-              the PO coverage chart. The coverage bars, the alignment donut and
-              the mapping gaps panels once filled three more cells here; the
-              brief now stops after the coverage chart. */}
-          <div className="reports-panels">
-            {/* 1 ---- */}
-            <section className="panel reports-panel">
-              <PanelHead title="Curriculum Mapping Summary" />
-              <p className="reports-panel__sub">
-                Term placement and mapping coverage of every course in the program.
-              </p>
-              <div className="table-wrap reports-scroll">
-                <table className="table reports-summary">
-                  <thead>
-                    <tr>
-                      <th>Course Code</th>
-                      <th>Course Title</th>
-                      <th className="reports-num">Academic Year</th>
-                      <th className="reports-num">Semester</th>
-                      <th className="reports-num"># of CLOs</th>
-                      <th>Mapping Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {courseOutcomeRows.length === 0 ? (
-                      <tr>
-                        <td colSpan={6} className="reports-empty">No courses in this program yet.</td>
-                      </tr>
-                    ) : (
-                      courseOutcomeRows.map(({ course, outcomeCount }) => {
-                        const roll = mappedByCourse.get(course.id) ?? { mapped: 0, total: 0 }
-                        const badge = statusBadge(roll)
-                        return (
-                          <tr key={course.id}>
-                            <td>{course.code}</td>
-                            <td className="reports-course-title">{course.title}</td>
-                            <td className="reports-num">
-                              {ayLabel(course.year_level) ?? academicYear}
-                            </td>
-                            <td className="reports-num">
-                              {course.semester ?? reportSemester}
-                            </td>
-                            <td className="reports-num">{outcomeCount}</td>
-                            <td><span className={badge.className}>{badge.label}</span></td>
-                          </tr>
-                        )
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-              <PanelFoot
-                left={`${courseOutcomeRows.length} courses`}
-                action="View All Courses"
-                onAction={courseListPage ? () => onNavigate?.(courseListPage) : undefined}
-              />
-            </section>
-
-            {/* 2 ---- */}
-            <section className="panel reports-panel">
-              <PanelHead title="PO Coverage Chart" />
-              <p className="reports-panel__sub">
-                Percentage of CLOs mapped to each Program Outcome.
-              </p>
-              {charted.rows.length === 0 && charted.uncovered === 0 ? (
-                <p className="reports-empty">No program outcomes recorded yet.</p>
-              ) : (
-                <PoCoverageBars
-                  rows={charted.rows.map((r) => ({
-                    code: r.outcome.code,
-                    percent: r.percent,
-                    count: r.cloCount,
-                  }))}
-                  uncovered={charted.uncovered}
-                  hidden={charted.hidden}
-                  totalClos={mapping.totalClos}
-                />
-              )}
-            </section>
-
-          </div>
+          {/* The KPI tiles, Curriculum Mapping Summary and PO Coverage Chart
+              moved to the role dashboards (components/MapBrief.tsx), which
+              compute the same figures through the same alignment helpers.
+              This page keeps the export toolbar and footer — the PDF still
+              prints the KPI tiles, mapping rows and coverage chart below. */}
 
           {/* ---- footer: who produced this and what it is not ---- */}
           <footer className="reports-footer">
@@ -695,7 +628,7 @@ function Reports({ profile, onNavigate }: ReportsProps) {
               <span className="reports-footer__mark">
                 <Icon name="cap" size={15} />
               </span>
-              CQI Monitoring System
+              LANTAW
               <span className="reports-footer__sep">|</span>
               {program ? `${program.code} Department` : 'All Programs'}
               <span className="reports-footer__sep">·</span>
@@ -714,7 +647,9 @@ function Reports({ profile, onNavigate }: ReportsProps) {
 
 /**
  * A course's mapping status, from how many of its learning outcomes reach a
- * program outcome.
+ * program outcome. (The badge rendering itself — and the KPI tiles, panels
+ * and footers it drove on screen — moved to components/MapBrief.tsx with the
+ * dashboard brief; this page still feeds the same statuses into its PDF.)
  *
  * "No CLOs" is kept distinct from "Unmapped": a course with no outcomes has
  * nothing to map, which is a different fact from having outcomes and leaving
@@ -732,82 +667,22 @@ function statusBadge({ mapped, total }: { mapped: number; total: number }): {
 }
 
 /**
- * A panel's footer line: a count on the left, a "view all" action on the
- * right. The action earns its arrow only where it leads somewhere; without a
- * destination it stays a span, because a control that cannot do anything is
- * worse than the text admitting it.
- */
-function PanelFoot({
-  left,
-  action,
-  onAction,
-}: {
-  left: string
-  action: string
-  onAction?: () => void
-}) {
-  return (
-    <div className="reports-panel__foot">
-      <span>{left}</span>
-      {onAction ? (
-        <button type="button" className="reports-panel__more" onClick={onAction}>
-          {action} →
-        </button>
-      ) : (
-        <span className="reports-panel__more">{action} →</span>
-      )}
-    </div>
-  )
-}
-
-/**
- * A panel's title line. The icon chip that used to sit here is gone: the
- * headings now read as bare titles.
- *
- * The title is the h3 rather than the rule below it: the panel is a section of
- * the report, and the heading is what a screen reader and the print outline
- * both navigate by.
- */
-function PanelHead({ title }: { title: string }) {
-  return (
-    <div className="reports-panel__head">
-      <h3>{title}</h3>
-    </div>
-  )
-}
-
-/**
  * One KPI tile.
  *
- * The image's tile reads icon-and-label on the first line, then the figure,
- * then the qualifier — centred as one column, so the eye drops from the icon
- * to the number it explains without a left edge to hunt for.
- *
- * `tone` colours the icon only. All figures are dark: a coloured number is a
- * judgement, and the tile beside it ("45 unmapped") is neither good nor bad —
- * it is the count of what still isn't written down.
+ * The label, figure, and qualifier are centered as a single column.
  */
 function KpiCard({
   label,
   value,
   sub,
-  icon,
-  tone = 'neutral',
 }: {
   label: string
   value: string | number
   sub: string
-  icon: IconName
-  tone?: 'neutral' | 'good' | 'warn' | 'bad'
 }) {
   return (
     <div className="stat-card stat-card--2026 reports-kpi card-enter">
-      <div className="reports-kpi__top">
-        <span className={`reports-kpi__icon reports-kpi__icon--${tone}`}>
-          <Icon name={icon} size={17} />
-        </span>
-        <span className="stat-card__label">{label}</span>
-      </div>
+      <span className="stat-card__label">{label}</span>
       <span className="stat-card__value reports-kpi__value">{value}</span>
       <span className="stat-card__sub">{sub}</span>
     </div>

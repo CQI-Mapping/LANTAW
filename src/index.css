@@ -1,9 +1,9 @@
 /* 2026 Presentable theme */
 :root {
-  --bg-app: #eef5ef;
+  --bg-app: #d8e4d9;
   --bg-panel: #f8fbf8;
-  --bg-soft: #eef4ee;
-  --border: #dfe8de;
+  --bg-soft: #e9f2ea;
+  --border: #d9e4da;
   --border-strong: #c7d4c9;
   --text: #0f172a;
   --text-muted: #64748b;
@@ -66,12 +66,14 @@ body,
 body {
   margin: 0;
   font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  /* The light app background again: soft sage with the two faint radial
-     tints the starter shipped. The circuit art stays on the login only. */
+  /* Backdrop a little darker than the login's white field, in the same
+     color family: soft sage carrying the same green/gold glow accents
+     (kept still and faint — the login's animated blur blobs would fight
+     the content). Panels stay near-white so cards pop against it. */
   background-color: var(--bg-app);
   background-image:
-    radial-gradient(ellipse 80% 50% at 50% -10%, rgba(22, 163, 74, 0.05), transparent 60%),
-    radial-gradient(ellipse 40% 30% at 100% 0%, rgba(245, 197, 24, 0.04), transparent 55%);
+    radial-gradient(ellipse 80% 50% at 50% -10%, rgba(22, 163, 74, 0.08), transparent 60%),
+    radial-gradient(ellipse 40% 30% at 100% 0%, rgba(245, 197, 24, 0.05), transparent 55%);
   color: var(--text);
   font-size: 15px;
   line-height: 1.5;
@@ -122,6 +124,86 @@ code {
   margin: 0 0 10px;
   color: var(--text-muted);
   line-height: 1.6;
+}
+
+/* ---- App crash fallback (ErrorBoundary) ------------------------------ */
+/* Same spirit as the config-error screen: a readable page instead of a
+   blank tab when rendering itself fails. */
+
+.app-crash {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--bg-app);
+}
+
+.app-crash__card {
+  max-width: 560px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 28px;
+  box-shadow: var(--shadow);
+}
+
+.app-crash__card h1 {
+  margin: 0 0 10px;
+  font-size: 20px;
+}
+
+.app-crash__card p {
+  margin: 0 0 10px;
+  color: var(--text-muted);
+  line-height: 1.6;
+}
+
+.app-crash__message {
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 12.5px;
+  color: var(--text);
+  background: rgba(0, 0, 0, 0.04);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  word-break: break-word;
+}
+
+.app-crash__details {
+  margin-top: 14px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.app-crash__details pre {
+  max-height: 220px;
+  overflow: auto;
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  background: rgba(0, 0, 0, 0.04);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.app-crash__reload {
+  margin-top: 16px;
+  padding: 8px 18px;
+  border: none;
+  border-radius: 999px;
+  background: var(--primary);
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.app-crash__reload:hover {
+  filter: brightness(1.08);
 }
 
 .app-layout {
@@ -618,7 +700,9 @@ code {
   position: fixed;
   top: 16px;
   right: 16px;
-  z-index: 100;
+  /* Always topmost: even above the navbar (1100) and dialogs (2000), so a
+     "report exported" notice is readable no matter what is open. */
+  z-index: 3000;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1164,6 +1248,14 @@ code {
   color: #fff;
 }
 
+/* The manager's full name spelled out beneath a nickname headline. */
+.dashbanner__realname {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.78);
+}
+
 .dashbanner__meta {
   display: inline-flex;
   align-items: center;
@@ -1333,26 +1425,6 @@ code {
 
 .activity-feed__item:last-child { border-bottom: none; }
 
-/* Rows that act as buttons: hover paints the row, focus keeps its ring
-   inside the list instead of the browser's default outline. */
-.activity-feed__item--link {
-  cursor: pointer;
-  border-radius: 8px;
-  padding: 10px 6px;
-  margin: 0 -6px;
-  transition: background 0.15s ease;
-}
-
-.activity-feed__item--link:hover,
-.activity-feed__item--link:focus-visible {
-  background: var(--bg-soft);
-  outline: none;
-}
-
-.activity-feed__item--link:focus-visible {
-  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18);
-}
-
 .activity-feed__dot {
   width: 7px;
   height: 7px;
@@ -1392,6 +1464,532 @@ code {
 @media (max-width: 900px) {
   .dashboard-panels { grid-template-columns: 1fr; }
   .quick-actions { grid-template-columns: 1fr; }
+}
+
+/* ---- Faculty dashboard (pages/user/Dashboard.tsx) ----
+   The faculty home has its own blocks rather than the shared .dashbanner and
+   .dashboard-panels set the admin and manager pages use: a hero with a
+   next-step card, the figures for the outcomes this faculty member owns, the
+   subjects they have written for beside the quick actions, then the program
+   brief. Surfaces and greens are the app's own. */
+
+.fac-dash {
+  /* MapBrief's panels read these tokens, which only the Reports page defines
+     on .reports. Setting them here gives the brief its gap, corners and table
+     band on this page. */
+  --reports-gap: 14px;
+  --reports-radius: 12px;
+  --reports-band: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+/* ---- hero ---- */
+
+.fac-hero {
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: 24px;
+  padding: 26px 28px;
+  border-radius: 20px;
+  border: 1px solid rgba(151, 235, 175, 0.18);
+  color: #fff;
+  background-color: #16342a;
+  background-image:
+    linear-gradient(100deg, rgba(9, 24, 17, 0.92) 0%, rgba(9, 24, 17, 0.72) 50%, rgba(9, 24, 17, 0.5) 100%),
+    url('./assets/banner-bg.jpg');
+  background-size: 100% 100%, cover;
+  background-position: center, center;
+  background-repeat: no-repeat, no-repeat;
+  box-shadow: 0 18px 44px -18px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.3);
+}
+
+.fac-hero__info {
+  min-width: 0;
+}
+
+.fac-hero__date {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  font-size: 12px;
+  font-weight: 600;
+  color: #fff;
+}
+
+.fac-hero__greeting {
+  margin: 16px 0 2px;
+  font-size: 13px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.fac-hero__name {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.08;
+  color: #fff;
+}
+
+.fac-hero__chip {
+  display: inline-block;
+  margin-top: 12px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #fff;
+}
+
+.fac-hero__desc {
+  margin: 12px 0 0;
+  max-width: 540px;
+  font-size: 14px;
+  line-height: 1.55;
+  color: rgba(255, 251, 244, 0.78);
+}
+
+/* The next step: a glass card over the artwork's right-hand building. */
+.fac-next {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 18px 18px 16px;
+  border-radius: 16px;
+  background: rgba(9, 24, 17, 0.5);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.fac-next__label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #bbf7d0;
+}
+
+.fac-next__title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: #fff;
+}
+
+.fac-next__detail {
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.76);
+}
+
+.fac-next__btn {
+  align-self: flex-start;
+}
+
+/* ---- figures ---- */
+
+.fac-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.fac-stat {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  min-width: 0;
+  padding: 16px;
+  border-radius: 16px;
+  background: #fff;
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 4px 16px rgba(15, 23, 42, 0.04);
+}
+
+.fac-stat__icon {
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+}
+
+.fac-stat__body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fac-stat__label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.fac-stat__value {
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fac-stat__value--text {
+  font-size: 19px;
+  letter-spacing: -0.01em;
+}
+
+.fac-stat__sub {
+  font-size: 11.5px;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Week history bars under the "Edited this week" figure — the current week
+   sits full green at the right edge, completed weeks faded in front of it. */
+.fac-stat__trend {
+  margin-top: 4px;
+  flex-shrink: 0;
+}
+
+/* ---- subjects and quick actions ---- */
+
+.fac-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: stretch;
+}
+
+.fac-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 18px;
+  border-radius: 16px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+}
+
+.fac-card__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.fac-card__head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #0f172a;
+}
+
+.fac-card__head span {
+  font-size: 12px;
+  color: #64748b;
+}
+
+.fac-card__foot {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid #eef3ee;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: #64748b;
+}
+
+.fac-card__more {
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  font-weight: 700;
+  color: #15803d;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.fac-card__more:hover {
+  text-decoration: underline;
+}
+
+.fac-subjects {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fac-subject {
+  width: 100%;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.fac-subject:hover {
+  background: #fff;
+  border-color: var(--border);
+}
+
+.fac-subject:focus-visible {
+  outline: none;
+  background: #fff;
+  border-color: var(--border-strong);
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.22);
+}
+
+.fac-subject__mark {
+  width: 44px;
+  height: 44px;
+  box-sizing: border-box;
+  padding: 0 4px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, #22c55e, #15803d);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fac-subject__body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fac-subject__title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fac-subject__meta {
+  font-size: 12px;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fac-subject__time {
+  font-size: 11.5px;
+  color: #64748b;
+  white-space: nowrap;
+}
+
+.fac-chev {
+  display: inline-flex;
+  color: #94a3b8;
+}
+
+.fac-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fac-action {
+  width: 100%;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: #fff;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s var(--ease-spring);
+}
+
+.fac-action:hover {
+  background: var(--bg-soft);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-hover);
+  transform: translateY(-1px);
+}
+
+.fac-action:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.22);
+}
+
+.fac-action__icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+}
+
+.fac-action__text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.fac-action__text strong {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.fac-action__text small {
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+.fac-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px dashed var(--border-strong);
+  background: #fff;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #64748b;
+}
+
+.fac-empty p {
+  margin: 0;
+}
+
+/* ---- program brief ---- */
+
+.fac-program {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.fac-program__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+}
+
+.fac-program__head h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #0f172a;
+}
+
+.fac-program__head p {
+  margin: 0;
+  font-size: 13px;
+  color: #64748b;
+}
+
+@media (max-width: 1000px) {
+  .fac-hero,
+  .fac-main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .fac-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .fac-dash .reports-panels {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .fac-hero {
+    padding: 22px 20px;
+  }
+
+  .fac-hero__name {
+    font-size: 26px;
+  }
+
+  .fac-stats {
+    gap: 10px;
+  }
+
+  .fac-stat {
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px;
+  }
+
+  .fac-subject {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .fac-subject__time {
+    display: none;
+  }
 }
 
 /* ---- Legacy Dashboard Hero ---- */
@@ -1783,6 +2381,339 @@ code {
   align-items: center;
 }
 
+/* Manager "Add Faculty" — email-only invite row: no password or name is
+   collected (the Edge Function generates the password and emails a one-time
+   set-password link), so the email spans wide and the button sits at end. */
+.create-user__row--email-only {
+  grid-template-columns: 3fr auto;
+}
+
+/* The explanatory line under the invite row, mirroring the admin card's
+   .au__hint pill (dashed border, mail icon, muted text). */
+.create-user__hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 10px 13px;
+  border-radius: 12px;
+  background: var(--bg-soft);
+  border: 1px dashed var(--border-strong);
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.create-user__hint svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--primary);
+}
+
+/* The Program select joins the Email/Password/Name/Role row when the
+   chosen role is manager or faculty. */
+.create-user__row--with-program {
+  grid-template-columns: 2fr 2fr 2fr 1fr 2fr auto;
+}
+
+/* ---- Admin "Add User" — persona card ----
+   Direction A from design/add-user-redesign.html, implemented: the form's
+   fields grouped by intent — a section for who the person is, then one for
+   how they sign in — with the role as three explainer cards instead of a
+   blind dropdown, and the program field revealing only for the roles it
+   genuinely scopes. The legacy .create-user row stays because the
+   manager's Add User form still uses it. */
+
+.au {
+  overflow: hidden;
+  margin-bottom: 20px;
+}
+
+.au__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 18px 22px 16px;
+  border-bottom: 1px solid var(--border);
+  background: linear-gradient(90deg, rgba(34, 197, 94, 0.07), transparent 55%);
+}
+
+.au__head h3 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  font-size: 16px;
+}
+
+.au__badge {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, var(--primary-light), var(--primary-dark));
+  color: #fff;
+  font-weight: 800;
+  font-size: 14px;
+  box-shadow: 0 4px 10px rgba(22, 163, 74, 0.35);
+}
+
+.au__head p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.au__body {
+  padding: 18px 22px 20px;
+  display: grid;
+  gap: 20px;
+}
+
+.au__section-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.au__section-title::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.au__step {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--primary-dark);
+  color: #fff;
+  font-size: 11px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* One column now — the section holds only the role cards. */
+.au__who {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 18px;
+  margin-top: 12px;
+}
+
+/* The role as three selectable cards — choosing a role is a decision you
+   can see, each with a one-line "what they can do" and a tick when picked. */
+.role-cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.role-card {
+  position: relative;
+  text-align: left;
+  font: inherit;
+  width: 100%;
+  cursor: pointer;
+  padding: 12px 13px;
+  border-radius: 12px;
+  background: #fff;
+  border: 1.5px solid var(--border);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s var(--ease-spring), background 0.15s ease;
+}
+
+.role-card:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+
+.role-card .rc-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.role-card .rc-head svg {
+  color: var(--text-muted);
+  transition: color 0.15s ease;
+  flex-shrink: 0;
+}
+
+.role-card .rc-desc {
+  margin: 5px 0 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.role-card[aria-pressed='true'] {
+  border-color: var(--primary);
+  background: linear-gradient(135deg, rgba(34, 197, 94, 0.1), rgba(34, 197, 94, 0.03));
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.14);
+}
+
+.role-card[aria-pressed='true'] .rc-head svg {
+  color: var(--primary);
+}
+
+.role-card .rc-tick {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--primary);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  transform: scale(0.5);
+  transition: opacity 0.18s var(--ease-spring), transform 0.18s var(--ease-spring);
+}
+
+.role-card[aria-pressed='true'] .rc-tick {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* The program field reveals only when the picked role needs one. */
+.au__program {
+  margin-top: 14px;
+  animation: cardIn 0.3s var(--ease-spring) both;
+}
+
+.au__select {
+  position: relative;
+}
+
+.au__select svg {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.au__select select {
+  width: 100%;
+  padding-left: 36px;
+}
+
+/* The admin's dashed chip: states why no program applies. */
+.au__hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 10px 13px;
+  border-radius: 12px;
+  background: var(--bg-soft);
+  border: 1px dashed var(--border-strong);
+  font-size: 12.5px;
+  color: var(--text-muted);
+  animation: cardIn 0.3s var(--ease-spring) both;
+}
+
+.au__hint svg {
+  flex-shrink: 0;
+  color: var(--primary);
+}
+
+/* Credentials: only the email with its icon; the password is generated
+   server-side and sent to the new user as a one-time set-password link. */
+.au__creds {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.au-mail {
+  position: relative;
+}
+
+.au-mail svg {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.au-mail .input {
+  padding-left: 36px;
+}
+
+.au__cred-note {
+  grid-column: 1 / -1;
+  margin: -4px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* Footer: helper text on the left, breathing gradient CTA on the right. */
+.au__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 22px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-soft);
+}
+
+.au__foot p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+@media (max-width: 720px) {
+  .role-cards {
+    grid-template-columns: 1fr;
+  }
+  .au__foot {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    text-align: center;
+  }
+}
+
+/* A fetched account's program chip in the All Users table. */
+.users-program-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.users-program-chip--none {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
 /* ---- Resources ---- */
 
 .create-resource {
@@ -1898,28 +2829,928 @@ code {
   gap: 10px;
 }
 
-/* ---- Profile ---- */
+/* ---- Profile (pages/Profile.tsx) ----
+   Laid out as the concept in design/profile-redesign.html: a dark hero with a
+   role-tinted avatar and fact chips, then two columns. The left holds the
+   identity card and the profile information; the right holds the security
+   summary and the activity trail. Colours are the app's own tokens plus the
+   concept's component values. The activity trail and its empty state reuse
+   the .profile-timeline and .profile-empty rules the Security & privacy page
+   also uses. */
 
-.profile-card {
-  max-width: 520px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.programs-page.prf {
+  gap: 18px;
 }
 
-.profile-card__row {
+.prf-hero {
+  position: relative;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--border);
-  font-size: 14px;
+  gap: 18px;
+  padding: 26px 28px;
+  border-radius: 18px;
+  background-color: #16342a;
+  background-image:
+    radial-gradient(420px 190px at 88% -20%, rgba(34, 197, 94, 0.28), transparent 70%),
+    radial-gradient(300px 150px at 70% 120%, rgba(255, 255, 255, 0.06), transparent 70%),
+    linear-gradient(90deg, rgba(9, 24, 17, 0.35), rgba(9, 24, 17, 0.06) 55%, transparent);
+  color: #fff;
+  box-shadow: 0 10px 30px rgba(6, 20, 12, 0.25);
 }
 
-.profile-card__label {
+.prf-hero::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 3px;
+  background: linear-gradient(90deg, var(--primary-light), var(--primary));
+}
+
+.prf-hero__left {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  min-width: 0;
+}
+
+.prf-hero__titles h2 {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #fff;
+}
+
+.prf-hero__titles p {
+  margin: 3px 0 0;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.65);
+}
+
+/* Big initials tile; its dot takes the role's tint. */
+.prf-avatar {
+  position: relative;
+  width: 76px;
+  height: 76px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 22px;
+  background: linear-gradient(135deg, var(--primary-light), var(--primary));
+  color: #fff;
+  font-weight: 800;
+  font-size: 22px;
+  letter-spacing: 0.02em;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.prf-avatar::after {
+  content: '';
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  z-index: 1;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: var(--primary-light);
+  border: 3px solid #16342a;
+}
+
+.prf-hero[data-role='manager'] .prf-avatar::after { background: #a3e635; }
+.prf-hero[data-role='user'] .prf-avatar::after { background: #94a3b8; }
+
+.prf-avatar__img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+
+/* Fact chips on the hero's right: role, member since, last activity. */
+.prf-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.prf-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.85);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.prf-chip svg {
+  flex-shrink: 0;
+  opacity: 0.8;
+}
+
+@keyframes profilePulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.45); }
+  50% { box-shadow: 0 0 0 5px rgba(34, 197, 94, 0); }
+}
+
+.prf-chip__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary-light);
+  animation: profilePulse 2.2s infinite;
+}
+
+/* A grey, still dot when the newest entry is older than a day or absent. */
+.prf-chip__dot--idle {
+  background: #94a3b8;
+  animation: none;
+}
+
+/* Two columns at the concept's 1.1fr / 0.9fr. */
+.prf-grid {
+  display: grid;
+  grid-template-columns: 1.1fr 0.9fr;
+  gap: 18px;
+}
+
+.prf-col {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+
+.prf-panel {
+  min-width: 0;
+  padding: 20px;
+  border-radius: 16px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  transition: box-shadow 0.2s var(--ease-spring);
+}
+
+.prf-panel:hover {
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.1), 0 2px 8px rgba(6, 20, 12, 0.07);
+}
+
+.prf-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.prf-panel__head h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.prf-panel__head h3 svg {
+  color: var(--primary);
+}
+
+.prf-panel__hint {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* The 58px initials tile used by the identity card and the photo row. */
+.prf-mini {
+  position: relative;
+  width: 58px;
+  height: 58px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 18px;
+  overflow: hidden;
+  color: #fff;
+  font-weight: 800;
+  font-size: 18px;
+  background: linear-gradient(135deg, var(--primary-light), var(--primary));
+  box-shadow: 0 4px 12px rgba(22, 163, 74, 0.3);
+}
+
+.prf-mini img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* Identity card */
+.prf-identity__main {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.prf-identity__who {
+  flex: 1;
+  min-width: 0;
+}
+
+.prf-identity__name {
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.prf-identity__meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 5px;
+  font-size: 13px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.prf-identity__meta svg {
+  flex-shrink: 0;
+}
+
+.prf-verified {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #dcfce7;
+  color: var(--primary-dark);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+/* Role badge: green for admin, lime for manager, grey for faculty, as the concept. */
+.prf-role {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: #16a34a;
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(22, 163, 74, 0.25);
+}
+
+.prf-role--manager {
+  background: #dcfce7;
+  color: #166534;
+  box-shadow: none;
+}
+
+.prf-role--user {
+  background: #f1f5f9;
+  color: #475569;
+  box-shadow: none;
+}
+
+.prf-facts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.prf-tile {
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-soft);
+}
+
+.prf-tile__k {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.prf-tile__v {
+  display: block;
+  margin-top: 5px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.prf-tile__v small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+/* Profile information */
+.prf-photo {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.prf-photo__tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+
+.prf-photo__hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.prf-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px 18px;
+  margin-top: 18px;
+}
+
+.prf-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.prf-field--wide {
+  grid-column: span 2;
+}
+
+.prf-field__k {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.prf-field__k svg {
+  color: var(--primary);
+}
+
+.prf-field__v {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 20px;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.prf-field__v-muted {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.prf-nick {
+  font-style: italic;
+}
+
+.prf-field__foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prf-field__note {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.prf-count {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.prf-dirty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid #bbe7c9;
+  border-radius: 10px;
+  background: #dcfce7;
+  color: var(--primary-dark);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.prf-dirty svg {
+  flex-shrink: 0;
+}
+
+.prf-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.prf-notes .msg {
+  margin: 0;
+}
+
+.prf-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+/* Security summary */
+.prf-security__text {
+  margin: 0 0 14px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.prf-security__btn {
+  width: 100%;
+}
+
+.prf-foot {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 16px 0 0;
+  padding-top: 14px;
+  border-top: 1px dashed var(--border);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.prf-foot svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--primary);
+}
+
+@media (max-width: 880px) {
+  .prf-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .prf-hero {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .prf-chips {
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 520px) {
+  .prf-hero {
+    padding: 20px;
+    border-radius: 14px;
+  }
+
+  .prf-facts,
+  .prf-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .prf-field--wide {
+    grid-column: auto;
+  }
+}
+
+.profile-grid {
+  display: grid;
+  grid-template-columns: 1.1fr 0.9fr;
+  gap: 18px;
+  margin-top: 18px;
+}
+
+.profile-col {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  align-items: stretch;
+}
+
+.profile-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.profile-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.profile-card__head h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 4px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.profile-card__head h3 svg { color: var(--primary); }
+
+.profile-card__hint {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* Since the password panel left, the activity card is its column's only
+   resident: it stretches to the left column's height so both columns end
+   on the same line instead of leaving a hole beneath the timeline. */
+.profile-card--fill {
+  flex: 1;
+  min-height: 0;
+}
+
+/* Fresh account, empty trail: a dashed placeholder instead of a bare
+   sentence, so the stretched activity card never reads as broken. */
+.profile-empty {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 26px 16px;
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-soft);
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.profile-empty svg {
+  color: var(--primary);
+  opacity: 0.55;
+}
+
+.profile-empty p {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.profile-empty span {
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* Password checklist: ticks fill as the rules are satisfied. */
+.profile-reqs {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 4px;
+}
+
+.profile-req {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  transition: color 0.18s var(--ease-smooth);
+}
+
+.profile-req__tick {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 50%;
+  transition: background 0.18s var(--ease-spring), border-color 0.18s;
+}
+
+.profile-req__tick svg { opacity: 0; transition: opacity 0.18s; color: #fff; }
+
+.profile-req--ok {
+  color: var(--primary-dark);
+  font-weight: 600;
+}
+
+.profile-req--ok .profile-req__tick {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+
+.profile-req--ok .profile-req__tick svg { opacity: 1; }
+
+/* Password input with toggle button */
+.profile-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.profile-input-wrap .input {
+  padding-right: 40px;
+  width: 100%;
+}
+
+.profile-password-toggle {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.profile-password-toggle:hover {
+  color: var(--text);
+  background: var(--bg-soft);
+}
+
+/* Simple strength meter: fill length tracks the typed password. */
+.profile-strength {
+  margin-top: 12px;
+}
+
+.profile-strength__bar {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-soft);
+  overflow: hidden;
+}
+
+.profile-strength__fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--primary-light), var(--primary));
+  transition: width 0.3s var(--ease-spring);
+}
+
+.profile-strength__labels {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 6px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--text-muted);
 }
+
+.profile-security-btn {
+  width: 100%;
+  margin-top: 12px;
+}
+
+/* Dashed divider + copy about what changing the password does. */
+.profile-security-foot {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 14px 0 0;
+  padding-top: 14px;
+  border-top: 1px dashed var(--border);
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.profile-security-foot svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--primary);
+}
+
+/* Personal audit trail: vertical timeline with category pills. */
+.profile-timeline {
+  position: relative;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Inside the stretched activity card, the trail scrolls within the card
+   when there are more entries than fit — the card never overflows the page. */
+.profile-card--fill .profile-timeline {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.profile-timeline::before {
+  content: '';
+  position: absolute;
+  left: 10px;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  border-radius: 999px;
+  background: var(--border);
+}
+
+.profile-timeline li {
+  position: relative;
+  padding: 0 0 16px 30px;
+}
+
+.profile-timeline li:last-child { padding-bottom: 0; }
+
+.profile-timeline li::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--bg-panel);
+  border: 2px solid var(--primary-light);
+}
+
+.profile-timeline li:last-child::before { border-color: var(--border-strong); }
+
+.pt-action {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.pt-time {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.pt-pill {
+  padding: 2px 8px;
+  margin-left: 8px;
+  border-radius: 999px;
+  vertical-align: 1px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.pt-pill--auth { background: #fef9c3; color: #854d0e; }
+.pt-pill--profile { background: #dcfce7; color: var(--primary-dark); }
+.pt-pill--page, .pt-pill--misc { background: var(--bg-soft); color: var(--text-muted); }
+
+@media (max-width: 880px) {
+  .profile-grid { grid-template-columns: 1fr; }
+}
+
+/* Status pill (Account status field) */
+.status-pill {
+  display: inline-flex; align-items: center; gap: 7px;
+  font-size: 12px; font-weight: 700;
+  border-radius: 999px; padding: 4px 12px;
+}
+.status-pill__dot { width: 7px; height: 7px; border-radius: 50%; }
+.status-pill--active { background: #dcfce7; color: var(--primary-dark); }
+.status-pill--active .status-pill__dot { background: #16a34a; }
+.status-pill--archived { background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0; }
+.status-pill--archived .status-pill__dot { background: #94a3b8; }
+
+/* Text-style link buttons (activity head + removal links) */
+.pf-link {
+  background: none; border: none; cursor: pointer; font: inherit;
+  font-size: 12.5px; font-weight: 700; color: var(--primary-dark);
+  padding: 2px 4px; border-radius: 6px;
+  transition: color .15s, background .15s;
+}
+.pf-link:hover { color: var(--primary); background: rgba(34, 197, 94, 0.08); }
+.pf-link:disabled { color: var(--text-muted); cursor: not-allowed; background: none; }
+.pf-link:focus-visible { outline: 2px solid rgba(34, 197, 94, 0.65); outline-offset: 2px; }
+
+/* ============================================================
+   SECURITY & PRIVACY page additions
+   reuses .profile-card / .profile-input-wrap / .profile-req* /
+   .profile-strength / .profile-timeline from the profile page.
+   ============================================================ */
+
+.sec-hero__title { margin: 0; font-size: 17px; font-weight: 800; letter-spacing: -.01em; color: var(--text); }
+.sec-hero__sub { margin: 2px 0 0; font-size: 12.5px; color: var(--text-muted); }
+
+/* Session row */
+.sess-row {
+  display: flex; align-items: center; gap: 12px;
+  background: var(--bg-soft); border: 1px solid var(--border);
+  border-radius: 12px; padding: 12px 14px;
+}
+.sess-row__icon {
+  width: 38px; height: 38px; border-radius: 12px; flex-shrink: 0;
+  display: grid; place-items: center;
+  background: #dcfce7; color: var(--primary-dark);
+}
+.sess-row__who { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.sess-row__who b { font-size: 13.5px; letter-spacing: -.005em; }
+.sess-row__who span { font-size: 12px; color: var(--text-muted); }
+.pill-current {
+  flex-shrink: 0;
+  font-size: 10.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
+  border-radius: 999px; padding: 3px 10px;
+  background: #dcfce7; color: var(--primary-dark);
+}
+.sess-note { margin: 12px 0 0; font-size: 12px; color: var(--text-muted); line-height: 1.55; }
+.sess-signout-btn { margin-top: 14px; align-self: flex-start; }
+
+/* Privacy card */
+.pp-list { margin: 0; padding: 0 0 0 4px; list-style: none; display: flex; flex-direction: column; gap: 9px; }
+.pp-list li {
+  position: relative; padding-left: 18px;
+  font-size: 12.5px; color: var(--text-muted); line-height: 1.55;
+}
+.pp-list li b { color: var(--text); font-weight: 600; }
+.pp-list li::before {
+  content: ''; position: absolute; left: 4px; top: 7px;
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--primary-light);
+}
+.pp-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+.pp-loading { margin: 6px 0; font-size: 12.5px; color: var(--text-muted); }
+.pp-foot { margin-top: 12px; }
+
+/* Privacy policy modal */
+.pp-modal { max-width: 620px; }
+.pp-policy { margin: 0; display: flex; flex-direction: column; gap: 12px; }
+.pp-policy dt { font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--primary-dark); }
+.pp-policy dd { margin: 4px 0 0; font-size: 13px; color: var(--text-muted); line-height: 1.6; }
+
+/* Confirm dialog */
+.confirm-modal__head h3 { margin: 0; }
+.confirm-modal__warning { color: var(--danger); flex-shrink: 0; }
+.confirm-modal__body { margin: 0 0 8px; font-size: 13px; color: var(--text); line-height: 1.55; }
+.confirm-modal__body--soft { color: var(--text-muted); font-weight: 500; }
+.confirm-modal__body b { font-weight: 700; }
+
+/* Responsive */
+@media (max-width: 720px) {
+  .sess-row { flex-wrap: wrap; }
+}
+
 
 /* ---- Responsive ---- */
 
@@ -2775,8 +4606,9 @@ textarea.input {
   gap: 12px;
 }
 
-/* Subject picker in the report toolbar (screen only — toolbar is no-print) */
-.sd-toolbar__subject {
+/* Department + subject pickers in the report toolbar (screen only — toolbar is no-print) */
+.sd-toolbar__subject,
+.sd-toolbar__dept {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -2784,7 +4616,8 @@ textarea.input {
   color: var(--text-muted);
 }
 
-.sd-toolbar__subject select {
+.sd-toolbar__subject select,
+.sd-toolbar__dept select {
   min-width: 220px;
   max-width: 340px;
 }
@@ -3273,6 +5106,17 @@ textarea.input {
   margin-bottom: 0;
 }
 
+/* Two identifying fields side by side (Semester + School Year). */
+.tos-field-grid .field-row {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.tos-field-grid .field-row .field {
+  margin-bottom: 0;
+  flex: 1;
+}
+
 /* Save indicator under the header fields. Reserves no height when empty so
    the panel does not jump as the message cycles saving -> saved. */
 .tos-savestate {
@@ -3413,27 +5257,6 @@ textarea.input {
   color: #14532d;
 }
 
-/* The lead sentence is flagged with a small green square, as in the brief --
-   the marker is decorative, so the sentence itself stays what an `h2+p` pair
-   is to a screen reader: the heading followed by its description. */
-.reports-banner__lead {
-  margin: 5px 0 0;
-  font-size: 12.5px;
-  line-height: 1.4;
-  color: #334155;
-}
-
-.reports-banner__lead::before {
-  content: '';
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  margin-right: 7px;
-  border-radius: 2px;
-  background: #16a34a;
-  vertical-align: 1px;
-}
-
 .reports-banner__crumb {
   margin: 6px 0 0;
   font-size: 11.5px;
@@ -3480,6 +5303,15 @@ textarea.input {
   border-radius: 8px;
 }
 
+/* Locked by assignment: the administrator decided this account's program,
+   so the select reads as settled context rather than as a broken control. */
+.reports-filter__select:disabled {
+  cursor: not-allowed;
+  color: #0f172a;
+  background: var(--bg-soft);
+  opacity: 0.85;
+}
+
 .reports-filter__when {
   font-size: 12px;
   font-weight: 600;
@@ -3515,6 +5347,25 @@ textarea.input {
   grid-template-columns: repeat(8, minmax(0, 1fr));
   gap: 10px;
   margin-bottom: 14px;
+}
+
+/* ---- the dashboard brief's KPI row carries fewer than eight tiles (the
+   Unmapped card is role-scoped), so a fixed column count strands empty
+   cells at the row's tail. The dashboards run four columns, and the last
+   cards grow across the leftover columns to close the row. ---- */
+.map-brief .reports-kpis {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+/* Six tiles (faculty and manager): the last two cards split the second line. */
+.map-brief .reports-kpis > .reports-kpi:nth-child(4n + 1):nth-last-child(2),
+.map-brief .reports-kpis > .reports-kpi:nth-child(4n + 2):last-child {
+  grid-column: span 2;
+}
+
+/* Seven tiles (admin, with the Unmapped card): the last card closes the row. */
+.map-brief .reports-kpis > .reports-kpi:last-child:nth-child(4n + 3) {
+  grid-column: span 2;
 }
 
 .reports-kpi {
@@ -3598,6 +5449,14 @@ textarea.input {
   align-items: stretch;
   gap: var(--reports-gap);
   margin-bottom: 18px;
+}
+
+/* On the dashboards the brief's two panels stop stretching to one shared row
+   height: the summary table and the coverage chart are never equal naturally,
+   so the shorter card used to stretch its border over a chop of dead white
+   under its content. Each ends at its content's edge instead. */
+.map-brief .reports-panels {
+  align-items: start;
 }
 
 .reports-panel {
@@ -3749,6 +5608,28 @@ button.reports-panel__more:hover {
   z-index: 1;
 }
 
+/* ---- dashboard map preview (components/MapPreview.tsx) ---- */
+
+/* Slotted between MapBrief's KPI row and its panel row: the KPI row carries
+   its own 14px bottom margin, so the slot's spacing repeats it below. */
+.map-preview {
+  margin: 0 0 14px;
+}
+
+.map-preview__scroll {
+  overflow-x: auto;
+  /* A hair more than the header strip's rule width so the rounded corners
+     never clip the outermost column separators. */
+  padding-bottom: 2px;
+}
+
+/* The two svgs (header strip + tall body) scale at width: 100% of this inner
+   wrapper; the min-width keeps the columns readable and introduces the
+   horizontal scroll on narrow panels instead of shrinking the dots away. */
+.map-preview__inner {
+  min-width: 1240px;
+}
+
 /* ---- badges ---- */
 
 .status-badge {
@@ -3831,6 +5712,157 @@ button.reports-panel__more:hover {
   color: #94a3b8;
 }
 
+/* Bar order control: code order is the system's reading; height order is
+   the "where does the curriculum lean hardest?" reading. */
+.pocov__sort {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.pocov__sortbtn {
+  padding: 3px 10px;
+  font-size: 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: #64748b;
+  cursor: pointer;
+}
+
+.pocov__sortbtn--on {
+  background: #15803d;
+  border-color: #15803d;
+  color: #fff;
+}
+
+/* Messenger-style hover bubble: a small card that names the learning
+   outcomes behind a bar — code, subject and description — instead of the
+   bare "PO 1: 3 of 20 CLOs" the native tooltip used to show. */
+.pocov {
+  position: relative;
+}
+
+.pocov__popover {
+  position: absolute;
+  z-index: 30;
+  width: 280px;
+  max-width: calc(100% - 16px);
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: 12px;
+  box-shadow: 0 14px 34px -10px rgba(15, 23, 42, 0.28), 0 2px 8px rgba(15, 23, 42, 0.08);
+  padding: 10px 12px 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #1e293b;
+  animation: pocov-pop 120ms ease-out;
+  pointer-events: none;
+}
+
+.pocov__popover--muted {
+  background: #f1f5f9;
+}
+
+@keyframes pocov-pop {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.pocov__popover__head {
+  font-weight: 700;
+  color: #0f172a;
+  margin-bottom: 6px;
+}
+
+.pocov__popover__list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  max-height: 170px;
+  overflow-y: auto;
+}
+
+.pocov__popover__item {
+  padding: 5px 0;
+  border-top: 1px solid #f1f5f9;
+}
+
+.pocov__popover__item:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.pocov__popover__item strong {
+  color: #15803d;
+  font-weight: 600;
+}
+
+.pocov__popover__subj {
+  color: #475569;
+}
+
+.pocov__popover__subject {
+  color: #475569;
+  font-size: 11px;
+  display: block;
+  margin-top: 1px;
+  font-style: italic;
+}
+
+.pocov__popover__desc {
+  display: block;
+  margin-top: 2px;
+  color: #64748b;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.pocov__popover__none {
+  color: #64748b;
+  font-style: italic;
+  font-size: 11px;
+}
+
+.pocov__popover__sub {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #f1f5f9;
+  color: #64748b;
+  font-size: 11px;
+}
+
+/* Pinned bar: a soft ring so the reader can see which bar the open bubble
+   belongs to, after the cursor has moved away. */
+.pocov__bar--pinned {
+  stroke: #0f172a;
+  stroke-width: 1.5;
+  stroke-opacity: 0.55;
+}
+
+.pocov__popover__close {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  border: 0;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
+}
+
+.pocov__popover__close:hover {
+  color: #0f172a;
+}
+
+.pocov__popover__head {
+  position: relative;
+  padding-right: 18px;
+}
+
 /* ---- footer ---- */
 
 .reports-footer {
@@ -3888,6 +5920,18 @@ button.reports-panel__more:hover {
 @media (max-width: 860px) {
   .reports-kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  /* Dashboard scope: two-column wrap resets the desktop spans, and only an
+     odd last card takes the full row to keep the wrap blank-free. */
+  .map-brief .reports-kpis > .reports-kpi:nth-child(4n + 1):nth-last-child(2),
+  .map-brief .reports-kpis > .reports-kpi:nth-child(4n + 2):last-child,
+  .map-brief .reports-kpis > .reports-kpi:last-child:nth-child(4n + 3) {
+    grid-column: auto;
+  }
+
+  .map-brief .reports-kpis > .reports-kpi:last-child:nth-child(odd) {
+    grid-column: span 2;
   }
 
   .reports-banner__side,
@@ -4031,7 +6075,8 @@ button.reports-panel__more:hover {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 50;
+  /* Above the navbar (1100) — a dialog dims and covers the header row too. */
+  z-index: 2000;
   padding: 16px;
 }
 
@@ -4054,7 +6099,8 @@ button.reports-panel__more:hover {
   background: rgba(10, 20, 15, 0.52);
   display: flex;
   flex-direction: column;
-  z-index: 60;
+  /* Above the navbar (1100) — full-screen readers cover everything. */
+  z-index: 2000;
 }
 
 .syl-reader__bar {
@@ -4320,14 +6366,6 @@ button.reports-panel__more:hover {
   background: #f0fdf4;
 }
 
-.reports-banner__lead {
-  color: rgba(255, 251, 244, 0.75);
-}
-
-.reports-banner__lead::before {
-  background: #bbf7d0;
-}
-
 .reports-banner__crumb {
   color: rgba(255, 255, 255, 0.45);
 }
@@ -4387,6 +6425,149 @@ button.reports-panel__more:hover {
   border-radius: 16px;
   padding: 16px;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+/* CLO page: the create form and the Curriculum Mapping reference form one
+   same-height pair; the CLO list flows below at full width. The reference
+   mirrors the syllabus document's mapping section — continuous 1…17
+   numbering across the CMO groups, outcomes only (no PEO/SG). */
+.clo-layout {
+  display: grid;
+  gap: 16px;
+}
+
+.clo-layout__main {
+  min-width: 0;
+  display: grid;
+  gap: 16px;
+}
+
+/* The pair: the aside is absolutely positioned over the right column, so
+   the row's height comes from the form alone and the reference panel is
+   exactly as tall as the form beside it — one joined block. */
+.clo-layout__pair {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 16px;
+  align-items: start;
+}
+
+/* Solo wrapper: the same row without the reader column — the plain
+   single-column form, exactly how pages without a formRef (PEO, Strategic
+   Goal, CMO) have always rendered it. Block keeps the form full width. */
+.clo-layout__pair--solo {
+  display: block;
+}
+
+.clo-layout__ref {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 320px;
+  display: flex;
+  flex-direction: column;
+  /* Top padding matches the left panel's title offset (3px green border +
+     18px padding + h3 leading) so the first CMO heading sits level with
+     "New Course Learning Outcome" — the two panels read as one row. */
+  padding: 22px 18px 16px;
+}
+
+.clo-layout__ref-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+
+.clo-layout__ref-empty {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  color: #94a3b8;
+}
+
+/* Year · Semester course filters on the New Course Learning Outcome form:
+   a compact side-by-side pair above the Course (Subject Code) dropdown,
+   reading as one controls row above the fields. */
+.clo-form-filters {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.clo-form-filters .field {
+  margin-bottom: 0;
+}
+
+/* CLO Code entry: the stored code is a bare number, so the "CLO" word is a
+   rendered prefix inside the box — a typed "1" reads as "CLO 1" while the
+   value stays numeric. The field reserves the prefix's width so digits never
+   jump sideways when it appears. */
+.clo-code-input {
+  position: relative;
+}
+
+.clo-code-input__prefix {
+  position: absolute;
+  top: 50%;
+  left: 10px;
+  transform: translateY(-50%);
+  font-size: 13px;
+  font-weight: 600;
+  color: #94a3b8;
+  pointer-events: none;
+  user-select: none;
+}
+
+.clo-code-input__field {
+  padding-left: 42px;
+}
+
+.clo-layout__ref-group {
+  margin-bottom: 12px;
+}
+
+.clo-layout__ref-head {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #16a34a;
+}
+
+.clo-layout__ref-row {
+  display: flex;
+  gap: 6px;
+  font-size: 12.5px;
+  color: #334155;
+  line-height: 1.5;
+  padding: 4px 0;
+  border-top: 1px solid var(--border);
+}
+
+.clo-layout__ref-num {
+  flex: none;
+  font-weight: 700;
+  color: #15803d;
+}
+
+@media (max-width: 1100px) {
+  .clo-layout__pair {
+    grid-template-columns: 1fr;
+  }
+
+  .clo-layout__ref {
+    position: static;
+    width: auto;
+  }
+
+  .clo-layout__ref-scroll {
+    flex: none;
+    max-height: 60vh;
+  }
 }
 
 .program-toolbar {
@@ -5147,6 +7328,40 @@ button.reports-panel__more:hover {
   flex-wrap: wrap;
 }
 
+/* OBE Curriculum Map filters (curriculum root's default view):
+   "1. Curriculum", "2. Program Outcomes (PO)" in one row above the canvass,
+   stacked into a column on narrow panels like the reference dashboard. */
+.subject-view__map-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-soft);
+}
+
+.subject-view__map-filters label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.subject-view__map-filters b {
+  font-size: 12.5px;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.subject-view__map-filters select {
+  width: auto;
+  min-width: 220px;
+}
+
 .subject-view__graph-actions {
   display: flex;
   gap: 6px;
@@ -5239,10 +7454,39 @@ button.reports-panel__more:hover {
   display: block;
 }
 
-/* Fullscreen map overlay — covers the viewport above sidebar/content. */
+/* OBE Curriculum Map — header inside the box: the strip svg is the first
+   child of the bordered canvas, sticky at the box's top edge, so the
+   Year · Semester labels stay pinned over the grid while it scrolls. The
+   --scroll modifier turns the canvas into its own vertical scroller — in
+   fullscreen the box fills the overlay below the pinned control bar and
+   scrolls internally (wheel stays native); in the panel it just sizes to
+   its content with the strip sitting at the top edge. */
+.subject-view__map-head {
+  display: block;
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  width: 100%;
+  height: auto;
+  background: var(--bg-panel, #fff);
+}
+
+.subject-view__graph-wrap--scroll {
+  flex-direction: column;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.subject-view__right--fullscreen .subject-view__graph-wrap--scroll {
+  min-height: 0;
+}
+
+/* Fullscreen map overlay — covers the viewport above sidebar/content, but
+   starts below the top navbar (--hdr-h) so the navbar stays visible and
+   clickable while the map is fullscreen. */
 .subject-view__right--fullscreen {
   position: fixed !important;
-  inset: 0;
+  inset: var(--hdr-h, 70px) 0 0 0;
   z-index: 1000;
   background: var(--bg, #f6f8fb);
   border-radius: 0;
@@ -5251,16 +7495,57 @@ button.reports-panel__more:hover {
 }
 
 .subject-view__right--fullscreen .subject-view__graph-area {
-  min-height: calc(100vh - 40px);
+  min-height: calc(100vh - var(--hdr-h, 70px) - 40px);
 }
 
 .subject-view__right--fullscreen .subject-view__graph-wrap {
   flex: 1;
-  min-height: calc(100vh - 260px);
+  min-height: calc(100vh - var(--hdr-h, 70px) - 260px);
 }
 
 .subject-view__right--fullscreen .subject-view__svg {
-  min-height: calc(100vh - 260px);
+  min-height: calc(100vh - var(--hdr-h, 70px) - 260px);
+}
+
+/* Sticky map controls — in fullscreen the tall map scrolls the overlay, so
+   the filters (OBE Curriculum Map) and the title/buttons toolbar stay pinned
+   at the top while the canvas passes underneath. The pinned bar shares the
+   overlay's own background so the graph never shows through the seam, and
+   the bottom padding gives moving content room to slide under cleanly. */
+.subject-view__right--fullscreen .subject-view__graph-controls {
+  position: sticky;
+  top: 0;
+  z-index: 8;
+  background: var(--bg, #f6f8fb);
+  padding-bottom: 8px;
+}
+
+/* Fullscreen map sizing overrides — the tall min-heights above stretch the
+   svg inside a taller-than-drawing box, which floats the divider lines
+   between empty bands (the old centered rest state). The scroller wrap
+   keeps its internal scroll with the pinned header strip, but no longer
+   stretches: a content-height svg means the divider lines truly run the
+   box's top edge to its bottom edge, and short maps stay content-sized
+   instead of padding the frame with empty space. */
+/* Tall canvas: the curriculum map's box fills the leftover panel height
+   (fullscreen keeps its cap), so the Year · Semester columns run the
+   window's height — the drawing inside is sized to match and centers each
+   column's dot stack inside that height; dividers stay full-bleed. */
+.subject-view__graph-wrap--scroll {
+  flex: 1 1 auto;
+}
+
+.subject-view__graph-wrap--scroll .subject-view__svg {
+  min-height: 0;
+  /* No flex growing either: the svg keeps exactly its drawing height, so
+     the divider chain never floats above a stretched empty band — it runs
+     the box's top edge to its bottom edge in both panel and fullscreen. */
+  flex: none;
+}
+
+.subject-view__right--fullscreen .subject-view__graph-wrap--scroll {
+  min-height: 0;
+  max-height: calc(100vh - var(--hdr-h, 70px) - 150px);
 }
 
 /* Printing the Subject View prints the map and nothing else, the way the bare
@@ -5315,6 +7600,19 @@ button.reports-panel__more:hover {
     width: 100% !important;
     height: auto !important;
     min-height: 0 !important;
+  }
+
+  /* Printed maps keep their header band inside an unbordered flow: un-pin
+     the strip and let both svgs print at the same 100% width so the columns
+     align. */
+  .subject-view__graph-wrap--scroll {
+    overflow: visible;
+  }
+
+  .subject-view__map-head {
+    position: static;
+    width: 100% !important;
+    height: auto !important;
   }
 }
 
@@ -5522,7 +7820,9 @@ button.reports-panel__more:hover {
   justify-content: center;
   padding: 24px;
   overflow: hidden;
-  background: linear-gradient(160deg, #0a2a16 0%, #123b20 45%, #0d331b 100%);
+  /* Same sage field as the signed-in app (var(--bg-app)) — one backdrop
+     story across the system; the glow blobs sit on it as before. */
+  background: var(--bg-app);
 }
 
 .login-blobs {
@@ -5587,13 +7887,13 @@ button.reports-panel__more:hover {
 .login-card {
   position: relative;
   width: 100%;
-  background: rgba(255, 255, 255, 0.07);
-  backdrop-filter: blur(22px) saturate(140%);
-  -webkit-backdrop-filter: blur(22px) saturate(140%);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 22px;
+  background: linear-gradient(160deg, #064E2B 0%, #087A3D 100%);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 24px;
   padding: 34px 34px 26px;
-  color: #ecfdf5;
+  color: #fff;
   box-shadow:
     0 30px 70px -24px rgba(0, 0, 0, 0.7),
     0 4px 16px rgba(0, 0, 0, 0.35),
@@ -5633,44 +7933,101 @@ button.reports-panel__more:hover {
   text-align: center;
 }
 
+/* The mark is the effect stage: it pops in as the card settles, then
+   settles into a slow idle float — and carries the glow halo below it. */
 .login-brand-mark {
   position: relative;
-  overflow: hidden;
-  width: 76px;
-  height: 76px;
-  border-radius: 50%;
-  background: linear-gradient(135deg, #22c55e 0%, var(--login-green) 55%, #0d3b1e 100%);
-  color: #fff;
-  font-weight: 800;
-  font-size: 22px;
-  letter-spacing: 1px;
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow:
-    0 10px 26px -8px rgba(22, 163, 74, 0.8),
-    inset 0 0 0 3px rgba(255, 255, 255, 0.2);
   margin-bottom: 14px;
+  animation:
+    login-brand-pop 0.9s cubic-bezier(0.22, 1, 0.36, 1) 0.15s both,
+    login-brand-float 7s ease-in-out 1.05s infinite;
 }
 
-.login-brand-mark::after {
+/* The halo: a soft emerald ring breathing behind the seal, echoing the
+   page's aurora blobs. Purely decorative — pointer-events stay off. */
+.login-brand-mark::before {
   content: '';
   position: absolute;
-  top: -60%;
-  left: -70%;
-  width: 45%;
-  height: 220%;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.55), transparent);
-  transform: rotate(22deg);
-  animation: sheen 4.2s ease-in-out infinite;
+  inset: -30px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(74, 222, 128, 0.38), rgba(34, 197, 94, 0.14) 55%, transparent 78%);
+  filter: blur(10px);
+  pointer-events: none;
+  z-index: -1;
+  animation:
+    login-brand-glow-in 1.2s ease-out 0.3s both,
+    login-brand-glow 5.5s ease-in-out 1.5s infinite;
 }
 
-@keyframes sheen {
-  0%, 55% {
-    left: -70%;
+.login-brand-mark img,
+.login-brand-logo {
+  display: block;
+  width: auto;
+  height: 86px;
+  max-width: 100%;
+  object-fit: contain;
+  filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.45));
+  user-select: none;
+  -webkit-user-drag: none;
+  transition: transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1), filter 0.25s ease;
+}
+
+.login-brand-mark img:hover,
+.login-brand-logo:hover {
+  transform: translateY(-2px) scale(1.03);
+  filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.55));
+}
+
+/* The logo's three acts: an entrance pop as the card lands, a weightless
+   idle float, and the halo's slow breathing. The float starts exactly
+   where the pop ends (translateY 0), so the hand-off is invisible. */
+@keyframes login-brand-pop {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.7);
   }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes login-brand-float {
+  0%,
   100% {
-    left: 140%;
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-8px);
+  }
+}
+
+/* The halo fades in tucked behind the logo, then breathes between a rest
+   and a swell — its period is offset from the float so the two motions
+   read as independent, not as one ticking machine. */
+@keyframes login-brand-glow-in {
+  from {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+  to {
+    opacity: 0.7;
+    transform: none;
+  }
+}
+
+@keyframes login-brand-glow {
+  0%,
+  100% {
+    opacity: 0.7;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.14);
   }
 }
 
@@ -5706,6 +8063,171 @@ button.reports-panel__more:hover {
   animation: login-shake 0.3s ease;
 }
 
+/* Non-fatal notices — e.g. the password-reset "check your inbox" reply. */
+.login-alert--info {
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.85);
+}
+
+/* Amber notice — the expired/already-used recovery link screen keeps its
+   wording friendly while still reading as "attention", not an error red. */
+.login-alert--warn {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  background: rgba(120, 78, 10, 0.25);
+  border: 1px solid rgba(253, 186, 116, 0.4);
+  color: #fde68a;
+  text-align: left;
+}
+
+.login-alert--warn svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+/* Success card (screen 4 of the reset redesign): the animated check, the
+   centered title/sub, and the auto-return countdown note. */
+.login-check {
+  display: block;
+  margin: 2px auto 12px;
+}
+
+.login-check circle {
+  fill: rgba(34, 197, 94, 0.12);
+  stroke: #4ade80;
+  stroke-width: 3.5;
+  stroke-dasharray: 260;
+  stroke-dashoffset: 260;
+  animation: login-draw 0.7s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+.login-check path {
+  fill: none;
+  stroke: #bbf7d0;
+  stroke-width: 5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 70;
+  stroke-dashoffset: 70;
+  animation: login-draw 0.5s 0.4s ease-out forwards;
+}
+
+@keyframes login-draw {
+  to { stroke-dashoffset: 0; }
+}
+
+.login-success-title {
+  text-align: center;
+  font-size: 21px;
+  font-weight: 800;
+  margin: 6px 0 8px;
+}
+
+.login-success-sub {
+  text-align: center;
+  font-size: 13.5px;
+  color: rgba(255, 255, 255, 0.75);
+  line-height: 1.55;
+  margin: 0 0 18px;
+}
+
+.login-count-note {
+  text-align: center;
+  margin-top: 14px;
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.login-count-note b {
+  color: #bbf7d0;
+}
+
+/* Greyed helper text on the reset views (set-a-new-password, expired link). */
+.login-reset-description {
+  margin: 0 0 16px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+/* Quiet escape links on the reset views: the exit on the set-a-new-password
+   screen and the back-to-sign-in on the expired-link screen. */
+.login-card .login-reset-link {
+  align-self: flex-start;
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  font-family: inherit;
+  color: #fff; /* white on the dark-green card, like the body text */
+  cursor: pointer;
+  text-align: left;
+}
+
+.login-card .login-reset-link:hover {
+  text-decoration: underline;
+}
+
+.login-card .login-reset-link--block {
+  display: block;
+  width: 100%;
+  margin-top: 14px;
+}
+
+/* "or" divider between password sign-in and Google sign-in. */
+.login-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin: 18px 0 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.45);
+}
+.login-divider::before,
+.login-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+/* The white Google button — the one bright element on the green card, so it
+   reads instantly as "different provider, same page". */
+.login-google-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  color: #1f2937;
+  background: #ffffff;
+  border: none;
+  border-radius: 12px;
+  padding: 12px 16px;
+  cursor: pointer;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+  transition: transform 0.12s cubic-bezier(0.16, 1, 0.3, 1), filter 0.15s;
+}
+.login-google-btn:hover { filter: brightness(0.97); }
+.login-google-btn:active { transform: scale(0.985); }
+.login-google-btn:disabled { cursor: wait; opacity: 0.75; transform: none; }
+.login-google-btn:focus-visible {
+  outline: 2px solid rgba(74, 222, 128, 0.9);
+  outline-offset: 2px;
+}
+.login-google-btn svg { flex-shrink: 0; }
+
 @keyframes login-shake {
   0%, 100% { transform: translateX(0); }
   25% { transform: translateX(-4px); }
@@ -5722,7 +8244,9 @@ button.reports-panel__more:hover {
 .login-card .form-group label {
   font-size: 13px;
   font-weight: 600;
-  color: rgba(255, 255, 255, 0.78);
+  /* Full white like the card's body text, answering the Email/Password
+     headers crisply on the dark-green card. */
+  color: #fff;
 }
 
 .login-card .input-wrap {
@@ -5949,7 +8473,7 @@ button.reports-panel__more:hover {
   text-align: center;
   font-size: 12px;
   letter-spacing: 0.4px;
-  color: rgba(255, 255, 255, 0.5);
+  color: #000000;
 }
 
 @media (max-width: 480px) {
@@ -5959,17 +8483,31 @@ button.reports-panel__more:hover {
   .login-card {
     padding: 24px 20px 20px;
   }
+  .login-brand-mark img,
+  .login-brand-logo {
+    height: 74px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .login-blob,
-  .login-brand-mark::after,
+  .login-brand-mark,
+  .login-brand-mark::before,
+  .login-brand-mark img,
+  .login-brand-logo,
   .login-btn::after,
   .login-card,
   .login-alert--error,
+  .login-check,
   .login-spinner {
     animation: none;
+    transition: none;
+  }
+
+  /* Without the animation the check glyph would hang at dashoffset 260/70 —
+     show the completed strokes immediately instead. */
+  .login-check circle,
+  .login-check path {
+    stroke-dashoffset: 0;
   }
 }
-
-

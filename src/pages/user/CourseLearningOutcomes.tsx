@@ -3,7 +3,7 @@
 // the program-outcomes string is stored in the `title` column.
 // Owned by the `user` role — the admin no longer has this page.
 
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useEntityCrud } from '../admin/curriculum/useEntityCrud.js'
 import { useViewMode } from '../../hooks/useViewMode'
 import ViewModeToggle from '../../components/ViewModeToggle'
@@ -32,16 +32,21 @@ import type {
 } from '../../services/database'
 import SuggestionInput, { type SuggestionOption } from '../../components/SuggestionInput'
 import { rankClosestPos, type PoText, type RankedPo } from '../../utils/poMatch'
-import { rankSemantic } from '../../utils/poSemantic'
+import { rankSemantic, preloadSemantic } from '../../utils/poSemantic'
 import { fuseRanked, toRelative } from '../../utils/poRank'
 import { pickedBefore, recordPick, recordRejection, draftSig } from '../../utils/poMemory'
 import SyllabusReport from '../../components/SyllabusReport'
-import { splitReportPos, buildGroups } from '../../utils/report'
+import { splitReportPos, buildGroups, outcomeCodeKey, type PoGroup } from '../../utils/report'
 import { normalizeCode, cloMatchesSubject } from '../../utils/courseCodes'
 import { downloadSyllabusPdf } from '../../utils/syllabusPdf'
 import { reportFileName } from '../../utils/download'
 
 const EMPTY = { code: '', course: '', description: '', programOutcomes: '' }
+
+// Semester tab labels for the category row — the same terms the create
+// form's Semester filter offers (1st, 2nd, Summer).
+const SEM_LABELS: Record<string, string> = { '1': '1st Sem', '2': '2nd Sem', '3': 'Summer' }
+const YEAR_LABELS: Record<string, string> = { '1': '1st Year', '2': '2nd Year', '3': '3rd Year', '4': '4th Year' }
 
 // Raw reference lists the syllabus document is built from. The CLO page
 // already loads all of them for its suggestion machinery, so the reader
@@ -66,15 +71,24 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
     deleteFn: deleteCourseLearningOutcomeStandalone,
     scope: 'Course Learning Outcome',
   })
-  const { items, loading, error, message, busy, handleCreate, handleUpdate, handleDelete, handleToggleStatus } = crud
+  const { items, loading, error, message, busy, handleCreate, handleUpdate, handleToggleStatus } = crud
 
   const [poSuggestions, setPoSuggestions] = useState<SuggestionOption[]>([])
   const [poTexts, setPoTexts] = useState<PoText[]>([])
+  // Right-side reference: the CURRICULUM MAPPING outcomes (manager-sourced
+  // rows in the two official CMO categories), grouped as the syllabus
+  // document prints them. Outcomes only — no PEOs, no Strategic Goals.
+  const [mappingGroups, setMappingGroups] = useState<PoGroup[]>([])
   const [courses, setCourses] = useState<Course[]>([])
   const [form, setForm] = useState(EMPTY)
   const [editForm, setEditForm] = useState(EMPTY)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [archived, setArchived] = useState(false)
+  // Year and semester category filters ('' = all). The dropdowns trail the
+  // Active/Archive pair; picking one leaves the archived view and filters
+  // the active list, and the status buttons reset both.
+  const [yearCat, setYearCat] = useState('')
+  const [semCat, setSemCat] = useState('')
   const [query, setQuery] = useState('')
   const [bulkBusy, setBulkBusy] = useState(false)
   // List (default) or grid card style — the user decides per browser.
@@ -82,7 +96,7 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
   // Bumps to re-render fused lists after local reject/memory writes.
   const [memTick, setMemTick] = useState(0)
   // Course syllabus reader: the card's eye button opens the linked subject's
-  // full syllabus document — the same printable report Generate Reports
+  // full syllabus document — the same printable report Generate Map
   // renders, in a scrollable overlay with PDF / Word downloads.
   const [viewClo, setViewClo] = useState<CourseLearningOutcomeStandalone | null>(null)
   const [viewBusy, setViewBusy] = useState(false)
@@ -97,7 +111,8 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
   const viewReportRef = useRef<HTMLDivElement>(null)
   // Shared pick/reject log for curation (manager/admin readable; null = hidden).
   const [feedback, setFeedback] = useState<PoFeedback[] | null>(null)
-  // Semantic (TensorFlow USE) re-rank, frontend-only. Null = not loaded / failed.
+  // Semantic (MPNet via Transformers.js v4) re-rank, frontend-only.
+  // Null = model not loaded / failed — the keyword-only floor keeps suggesting.
   const [createSemantic, setCreateSemantic] = useState<RankedPo[] | null>(null)
   const [editSemantic, setEditSemantic] = useState<RankedPo[] | null>(null)
 
@@ -108,15 +123,79 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
   }, [])
 
   const isActive = (i: CourseLearningOutcomeStandalone) => !i.status || i.status === 'active'
+  // A CLO's place in the curriculum — its year and term — comes from its
+  // subject record: the row stores only the course code, resolved leniently
+  // the same way the syllabus reader does. Rows whose course text matches
+  // nothing belong to no year and no term: they stay in Active and Archive,
+  // but neither dropdown claims them.
+  const courseSemOf = (i: CourseLearningOutcomeStandalone) => {
+    const c = courses.find((x) => cloMatchesSubject(i.course || '', normalizeCode(x.code)))
+    return c ? String(c.semester ?? '').trim() : ''
+  }
+  const courseYearOf = (i: CourseLearningOutcomeStandalone) => {
+    const c = courses.find((x) => cloMatchesSubject(i.course || '', normalizeCode(x.code)))
+    return c ? String(c.year_level ?? '').trim() : ''
+  }
   const q = query.trim().toLowerCase()
   const visible = items
-    .filter((i) => (archived ? !isActive(i) : isActive(i)))
+    .filter((i) => (archived
+      ? !isActive(i)
+      : isActive(i)
+        && (yearCat === '' || courseYearOf(i) === yearCat)
+        && (semCat === '' || courseSemOf(i) === semCat)))
     .filter((i) => !q || [i.course, i.code, i.description, i.title].some((v) => (v || '').toLowerCase().includes(q)))
   const archivedCount = items.filter((i) => !isActive(i)).length
 
+  // Year and semester dropdown options trailing the Active/Archive pair —
+  // one option per year or term the curriculum actually uses, so nothing
+  // unused is ever listed. Counts respect the sibling dropdown (slicer
+  // rule): semester counts live inside the chosen year, year counts inside
+  // the chosen term.
+  const semOptions = useMemo(
+    () =>
+      [...new Set(courses.map((c) => String(c.semester ?? '').trim()).filter(Boolean))]
+        .sort()
+        .map((s) => ({ value: s, label: SEM_LABELS[s] ?? `Sem ${s}` })),
+    [courses],
+  )
+  const yearOptions = useMemo(
+    () =>
+      [...new Set(courses.map((c) => String(c.year_level ?? '').trim()).filter(Boolean))]
+        .sort((a, b) => Number(a) - Number(b) || a.localeCompare(b))
+        .map((y) => ({ value: y, label: YEAR_LABELS[y] ?? `Year ${y}` })),
+    [courses],
+  )
+  const semCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const i of items) {
+      if (!isActive(i)) continue
+      if (yearCat !== '' && courseYearOf(i) !== yearCat) continue
+      const s = courseSemOf(i)
+      if (s) counts.set(s, (counts.get(s) ?? 0) + 1)
+    }
+    return counts
+  }, [items, courses, yearCat])
+  const yearCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const i of items) {
+      if (!isActive(i)) continue
+      if (semCat !== '' && courseSemOf(i) !== semCat) continue
+      const y = courseYearOf(i)
+      if (y) counts.set(y, (counts.get(y) ?? 0) + 1)
+    }
+    return counts
+  }, [items, courses, semCat])
+
+  // The empty-state scope label: the picks in both dropdowns, e.g.
+  // "1st Year · 1st Sem".
+  const scopeLabel = [
+    yearCat && (YEAR_LABELS[yearCat] ?? `Year ${yearCat}`),
+    semCat && (SEM_LABELS[semCat] ?? `Sem ${semCat}`),
+  ].filter(Boolean).join(' · ')
+
   // ── Syllabus reader ──────────────────────────────────────────────────
   // The opened CLO resolves to its subject by lenient course-code matching
-  // (the same rule View/Generate Reports use), and the document renders from
+  // (the same rule View/Generate Map use), and the document renders from
   // the lists captured on mount — no extra queries when opening.
   const readerSource = reportData.current
   const readerCourse = (() => {
@@ -189,12 +268,10 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
           fetchChedMemoOrders().catch(() => []),
         ])
         const active = pos.filter((p) => !p.status || p.status === 'active')
-        // Numeric PO order PO-1…PO-27 for the suggest dropdown
-        active.sort((a, b) => {
-          const n = (s: string) => { const m = s.match(/PO\D*(\d+)/i); return m ? parseInt(m[1], 10) : 9999 }
-          const na = n(a.code || ''); const nb = n(b.code || '')
-          return na !== nb ? na - nb : String(a.code).localeCompare(String(b.code))
-        })
+        // PO-1…PO-4 first, then SD-1…SD-13, numeric within each family —
+        // the official CMO 25 s. 2015 list seeds both families, so a
+        // plain numeric or alphabetical key would misorder SD-10 vs SD-2.
+        active.sort((a, b) => outcomeCodeKey(a.code || '').localeCompare(outcomeCodeKey(b.code || '')))
         // Keep the raw reference lists for the syllabus reader overlay.
         if (!cancelled) {
           reportData.current = {
@@ -209,8 +286,19 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
         const sgByCode = new Map(sgs.map((s) => [s.code.trim().toLowerCase(), s.description ?? '']))
         const cmoById = new Map(cmos.map((c) => [c.id, `${c.title ?? ''} ${c.code ?? ''}`.trim()]))
         const splitCodes = (v: string | null) => (v ?? '').split(',').map((s) => s.trim()).filter(Boolean)
-        if (!cancelled) setPoSuggestions(active.map(toSuggestion))
-        if (!cancelled) setPoTexts(active.map((p) => {
+        // Right-side reference: the CURRICULUM MAPPING outcomes — manager
+        // rows in the two official CMO categories, grouped and ordered
+        // exactly as the syllabus document prints them (outcomes only).
+        const { managerPos: mappingPos } = splitReportPos(active)
+        const activeCmos = cmos.filter((m) => !m.status || m.status === 'active')
+        if (!cancelled) setMappingGroups(buildGroups(mappingPos, activeCmos))
+        // Suggestions are the Curriculum Mapping outcomes and nothing else —
+        // the same rows the panel beside the form prints, so the chips can
+        // never offer an outcome the faculty member cannot see in the
+        // reference. Manager rows outside the two official CMO categories are
+        // left out on both sides by splitReportPos.
+        if (!cancelled) setPoSuggestions(mappingPos.map(toSuggestion))
+        if (!cancelled) setPoTexts(mappingPos.map((p) => {
           const rec = p as { description?: string | null; cmo_id?: string | null; peo_text?: string | null; sg_text?: string | null }
           const peoTitles = splitCodes(rec.peo_text ?? null).map((c) => peoByCode.get(c.toLowerCase()) ?? '').filter(Boolean)
           const sgDescs = splitCodes(rec.sg_text ?? null).map((c) => sgByCode.get(c.toLowerCase()) ?? '').filter(Boolean)
@@ -249,8 +337,13 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
     return () => { cancelled = true }
   }, [])
 
+  // CLO codes are numbers only — the stored code is the bare digit run.
+  // Stripping non-digits at every input and at payload time keeps legacy
+  // lettered codes ("Clo1", "CLO-1") from being re-saved.
+  const digitsOnly = (v: string) => v.replace(/\D/g, '')
+
   const outPayload = (f: typeof EMPTY) => ({
-    code: f.code.trim(),
+    code: digitsOnly(f.code),
     course: f.course.trim(),
     title: f.programOutcomes.trim(),
     description: f.description.trim() || null,
@@ -258,7 +351,7 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (await handleCreate(outPayload(form), 'clo.created', { code: form.code.trim(), course: form.course.trim() })) {
+    if (await handleCreate(outPayload(form), 'clo.created', { code: digitsOnly(form.code), course: form.course.trim() })) {
       setForm(EMPTY)
       autoCreateFor.current = null
     }
@@ -267,7 +360,7 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
   const startEdit = (i: CourseLearningOutcomeStandalone) => {
     setEditingId(i.id)
     autoEditFor.current = null
-    setEditForm({ code: i.code, course: i.course || '', description: i.description || '', programOutcomes: i.title || '' })
+    setEditForm({ code: digitsOnly(i.code), course: i.course || '', description: i.description || '', programOutcomes: i.title || '' })
   }
 
   const saveEdit = async () => {
@@ -318,21 +411,41 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
     return parts.join(', ')
   }
 
-  const createClosest = rankClosestPos(form.description, poTexts, Math.max(3, poTexts.length))
-  const editClosest = rankClosestPos(editForm.description, poTexts, Math.max(3, poTexts.length))
+  // Suggestions wait for real content: short drafts score trivia in the
+  // keyword ranker, so nothing renders — chips or the no-match hint — until
+  // the description reaches DRAFT_MIN characters. The semantic engine
+  // shares this floor.
+  const DRAFT_MIN = 15
+  const createClosest = form.description.trim().length >= DRAFT_MIN
+    ? rankClosestPos(form.description, poTexts, Math.max(3, poTexts.length))
+    : []
+  const editClosest = editForm.description.trim().length >= DRAFT_MIN
+    ? rankClosestPos(editForm.description, poTexts, Math.max(3, poTexts.length))
+    : []
   // Hybrid fusion: keyword + semantic + exact-phrase + Bloom + click memory.
   // memTick re-runs fusion after local reject/memory writes (read sync).
   void memTick
   const createShown = fuseRanked(form.description, createClosest, createSemantic, poTexts, 3)
   const editShown = fuseRanked(editForm.description, editClosest, editSemantic, poTexts, 3)
-  // Relative display only (top raw > 0 shows 100%). All gates read raw lists.
+  // Bars stay on a relative scale (top suggestion paints the full bar); the
+  // chip label itself shows only the PO code — no percentages on screen.
+  // All gates still read the raw lists.
   const createDisplay = toRelative(createShown)
   const editDisplay = toRelative(editShown)
+
+  // Warm the semantic model in the background once the page settles, so by
+  // the time faculty type a description the premium re-rank is already live.
+  // The model loads silently — no progress banner, faculty just see the
+  // suggestions improve.
+  useEffect(() => {
+    const t = setTimeout(() => preloadSemantic(), 1200)
+    return () => clearTimeout(t)
+  }, [])
 
   // Debounced semantic re-rank for the create-form description.
   useEffect(() => {
     const draft = form.description.trim()
-    if (draft.length < 4 || poTexts.length === 0) { setCreateSemantic(null); return }
+    if (draft.length < DRAFT_MIN || poTexts.length === 0) { setCreateSemantic(null); return }
     let cancelled = false
     const t = setTimeout(() => {
       rankSemantic(draft, poTexts, 3).then((res) => {
@@ -346,7 +459,7 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
   // Debounced semantic re-rank for the edit-form description.
   useEffect(() => {
     const draft = editForm.description.trim()
-    if (editingId === null || draft.length < 4 || poTexts.length === 0) { setEditSemantic(null); return }
+    if (editingId === null || draft.length < DRAFT_MIN || poTexts.length === 0) { setEditSemantic(null); return }
     let cancelled = false
     const t = setTimeout(() => {
       rankSemantic(draft, poTexts, 3).then((res) => {
@@ -379,14 +492,40 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
   const totalCount = items.length
   const activeCount = items.filter(isActive).length
 
-  // Shared edit form used by both grid and list card styles.
+  // Chosen-subject summary: the stored value is the course CODE, so the
+  // human-readable name is resolved from the loaded course list for display
+  // ("IT10 — Web Systems and Technologies"). Unresolved (deleted) codes
+  // display the bare code.
+  const courseTitleByCode = (code: string) => courses.find((c) => c.code === code)?.title || ''
+
+  // Course list filters for the create form: Year and Semester sit on top of
+  // the Course (Subject Code) picker and narrow its dropdown to the term the
+  // faculty member is writing CLOs for. They only trim the list — never
+  // invalidate an already-chosen course — and the course record itself still
+  // owns where it sits on the Year · Semester map.
+  const [courseYear, setCourseYear] = useState('')
+  const [courseSem, setCourseSem] = useState('')
+  const filteredCourses = useMemo(() => {
+    if (courseYear === '' && courseSem === '') return courses
+    return courses.filter(
+      (c) =>
+        (courseYear === '' || String(c.year_level ?? '') === courseYear)
+        && (courseSem === '' || String(c.semester ?? '') === courseSem),
+    )
+  }, [courses, courseYear, courseSem])
+
+  // Shared edit form used by both grid and list card styles. Wrapped in
+  // .resource-card__edit so the fields stack: the list card is a flex ROW
+  // (body + actions side by side), and without the wrapper the edit fields
+  // become that row's children — picker, code, description, PO input and
+  // the Save/Cancel pair all sprawling sideways across the card.
   const renderEdit = () => (
-    <>
+    <div className="resource-card__edit">
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
         {editForm.course ? (
           <div className="input input--sm subject-picker__chosen">
             <span className="subject-picker__text">
-              {editForm.course}
+              {editForm.course}{courseTitleByCode(editForm.course) ? ` — ${courseTitleByCode(editForm.course)}` : ''}
             </span>
             <button type="button" className="btn btn--ghost btn--sm" onClick={() => setEditForm((f) => ({ ...f, course: '' }))}>
               Change
@@ -400,22 +539,25 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
             ))}
           </select>
         )}
-        <input className="input input--sm" value={editForm.code} onChange={(e) => setEditForm({ ...editForm, code: e.target.value })} placeholder="CLO Code" />
+        <div className="clo-code-input">
+          {editForm.code !== '' && <span className="clo-code-input__prefix" aria-hidden="true">CLO</span>}
+          <input className="input input--sm clo-code-input__field" type="text" inputMode="numeric" value={editForm.code} onChange={(e) => setEditForm({ ...editForm, code: digitsOnly(e.target.value) })} placeholder="CLO Code (e.g. 1)" />
+        </div>
       </div>
       <textarea className="input input--sm" rows={2} ref={autoResize} value={editForm.description} onChange={(e) => { setEditForm({ ...editForm, description: e.target.value }); autoResize(e.target) }} placeholder="Description" />
       <SuggestionInput value={editForm.programOutcomes} onChange={(v) => setEditForm({ ...editForm, programOutcomes: v })} options={poSuggestions} placeholder="Type to search POs" />
       {editDisplay.length > 0 ? (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, margin: '6px 0' }}>
           <span style={{ fontSize: 12, color: '#64748b', width: '100%' }}>
-            {editDisplay[0].raw > 0 ? 'Closest for this description:' : 'Best guesses (low confidence):'}
+            Suggested POs for this draft.
           </span>
           {editDisplay.map((r) => (
             <span key={r.code} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
               <button type="button" className="btn btn--ghost btn--sm"
                 style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'stretch', gap: 3 }}
-                title={`${r.matched.length > 0 ? `${r.label} — shown ${r.shown}% (raw ${r.raw}%: ${r.matched.join(', ')})` : `${r.label} — shown ${r.shown}% (raw ${r.raw}% semantic)`}${pickedBefore(editForm.description, r.code) ? ' • picked before' : ''}`}
+                title={r.label}
                 onClick={() => { logPick(editForm.description, r.code); setEditForm((f) => ({ ...f, programOutcomes: appendPo(f.programOutcomes, r.code) })) }}>
-                <span>{r.raw > 0 ? `${r.code} · ${r.shown}%` : `~ ${r.code}`}</span>
+                <span>{r.code}</span>
                 <span aria-hidden="true" style={{ height: 3, borderRadius: 999, background: '#f1f5f9', overflow: 'hidden' }}>
                   <span style={{
                     display: 'block', height: '100%', width: `${Math.min(100, r.shown)}%`,
@@ -429,10 +571,10 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
             </span>
           ))}
         </div>
-      ) : editForm.description.trim().length >= 4 && (
+      ) : editForm.description.trim().length >= DRAFT_MIN && (
         <div style={{ fontSize: 12, color: '#64748b', margin: '6px 0' }}>
           {poTexts.length === 0
-            ? 'No Program Outcomes yet — create one on the Program Outcomes page first.'
+            ? 'No Curriculum Mapping outcomes yet — add them on the Program Outcomes page first.'
             : 'No close match — try words like design, develop, evaluate, or pick manually above.'}
         </div>
       )}
@@ -452,7 +594,7 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
                         <button className="btn btn--primary btn--sm" onClick={saveEdit} disabled={busy}><Icon name="check" size={13} /> Save</button>
                         <button className="btn btn--ghost btn--sm" onClick={() => setEditingId(null)}>Cancel</button>
                       </div>
-    </>
+    </div>
   )
 
   return (
@@ -488,8 +630,38 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
       {error && <p className="msg msg--error" role="alert">{error}</p>}
       {message && <p className="msg msg--success" role="status">{message}</p>}
 
+      {/* The create form and the Curriculum Mapping reference form one
+          same-height pair; the CLO list flows below at full width. */}
+      <div className="clo-layout">
+        <div className="clo-layout__main">
+        <div className="clo-layout__pair">
       <form className="panel create-resource" onSubmit={submit} style={{ borderTop: '3px solid #16a34a' }}>
         <h3>New Course Learning Outcome</h3>
+        {/* Year · Semester filters on top: two compact picks that narrow the
+            Course dropdown below. "All years" / "All semesters" reset them;
+            an already-chosen course is never invalidated by a change here. */}
+        <div className="clo-form-filters">
+          <label className="field">
+            <span>Year</span>
+            <select className="input input--sm" value={courseYear}
+              onChange={(e) => setCourseYear(e.target.value)}>
+              <option value="">All years</option>
+              {[1, 2, 3, 4].map((y) => (
+                <option key={y} value={y}>{['1st', '2nd', '3rd', '4th'][y - 1]} Year</option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>Semester</span>
+            <select className="input input--sm" value={courseSem}
+              onChange={(e) => setCourseSem(e.target.value)}>
+              <option value="">All semesters</option>
+              <option value="1">1st Sem</option>
+              <option value="2">2nd Sem</option>
+              <option value="3">Summer</option>
+            </select>
+          </label>
+        </div>
         <label className="field">
           <span>Course (Subject Code)</span>
           {/* Once a subject is chosen the picker collapses to a read-only
@@ -497,7 +669,7 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
           {form.course ? (
             <div className="input input--sm subject-picker__chosen">
               <span className="subject-picker__text">
-                {form.course}
+                {form.course}{courseTitleByCode(form.course) ? ` — ${courseTitleByCode(form.course)}` : ''}
               </span>
               <button type="button" className="btn btn--ghost btn--sm" onClick={() => setForm((f) => ({ ...f, course: '' }))}>
                 Change
@@ -507,17 +679,26 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
             <select className="input input--sm" value={form.course}
               onChange={(e) => setForm({ ...form, course: e.target.value })} required>
               <option value="">Select course</option>
-              {courses.map((c) => (
+              {filteredCourses.map((c) => (
                 <option key={c.id} value={c.code}>{c.code} — {c.title}</option>
               ))}
-              {courses.length === 0 && <option value="" disabled>No courses available — create one in Course page first</option>}
+              {filteredCourses.length === 0 && (
+                <option value="" disabled>
+                  {courseYear || courseSem
+                    ? 'No courses in this Year · Semester — change the filters or create the course in Course page first'
+                    : 'No courses available — create one in Course page first'}
+                </option>
+              )}
             </select>
           )}
         </label>
         <label className="field">
           <span>CLO Code</span>
-          <input className="input input--sm" type="text" placeholder="e.g. CLO-1" value={form.code}
-            onChange={(e) => setForm({ ...form, code: e.target.value })} required />
+          <div className="clo-code-input">
+            {form.code !== '' && <span className="clo-code-input__prefix" aria-hidden="true">CLO</span>}
+            <input className="input input--sm clo-code-input__field" type="text" inputMode="numeric" placeholder="e.g. 1" value={form.code}
+              onChange={(e) => setForm({ ...form, code: digitsOnly(e.target.value) })} required />
+          </div>
         </label>
         <label className="field">
           <span>Description</span>
@@ -537,18 +718,16 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
         {createDisplay.length > 0 ? (
           <div className="field" style={{ marginTop: -4 }}>
             <span style={{ fontSize: 12, color: '#64748b' }}>
-              {createDisplay[0].raw > 0
-                ? 'Closest Program Outcomes for this description:'
-                : 'Best guesses (low confidence) — click or pick manually:'}
+              Suggested POs for this draft.
             </span>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
               {createDisplay.map((r) => (
                 <span key={r.code} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
                   <button type="button" className="btn btn--ghost btn--sm"
                     style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'stretch', gap: 3 }}
-                    title={`${r.matched.length > 0 ? `${r.label} — shown ${r.shown}% (raw ${r.raw}%: ${r.matched.join(', ')})` : `${r.label} — shown ${r.shown}% (raw ${r.raw}% semantic)`}${pickedBefore(form.description, r.code) ? ' • picked before' : ''}`}
+                    title={r.label}
                     onClick={() => { logPick(form.description, r.code); setForm((f) => ({ ...f, programOutcomes: appendPo(f.programOutcomes, r.code) })) }}>
-                    <span>{r.raw > 0 ? `${r.code} · ${r.shown}%` : `~ ${r.code}`}</span>
+                    <span>{r.code}</span>
                     <span aria-hidden="true" style={{ height: 3, borderRadius: 999, background: '#f1f5f9', overflow: 'hidden' }}>
                       <span style={{
                         display: 'block', height: '100%', width: `${Math.min(100, r.shown)}%`,
@@ -563,11 +742,11 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
               ))}
             </div>
           </div>
-        ) : form.description.trim().length >= 4 && (
+        ) : form.description.trim().length >= DRAFT_MIN && (
           <div className="field" style={{ marginTop: -4 }}>
             <span style={{ fontSize: 12, color: '#64748b' }}>
               {poTexts.length === 0
-                ? 'No Program Outcomes yet — create one on the Program Outcomes page first.'
+                ? 'No Curriculum Mapping outcomes yet — add them on the Program Outcomes page first.'
                 : 'No close match — try words like design, develop, evaluate, or pick manually above.'}
             </span>
           </div>
@@ -591,6 +770,38 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
         </div>
       </form>
 
+      {/* Right side of the pair: the CURRICULUM MAPPING outcomes as a writing
+          reference. Numbered continuously across the CMO groups — the same
+          run the syllabus document prints. Outcomes only: no Program
+          Educational Objectives, no Strategic Goals. Positioned absolutely
+          so the panel is exactly as tall as the form beside it; the list
+          scrolls inside its own box. */}
+      <aside className="panel clo-layout__ref" aria-label="Curriculum Mapping reference">
+        {/* No panel title — the CMO group headings below speak for
+            themselves; the screen space is better spent on the list. */}
+        <div className="clo-layout__ref-scroll">
+          {mappingGroups.length === 0 ? (
+            <p className="clo-layout__ref-empty">No Curriculum Mapping outcomes yet — they come from the manager&rsquo;s Program Outcomes.</p>
+          ) : (
+            mappingGroups.map((group, gi) => {
+              const rowBase = mappingGroups.slice(0, gi).reduce((n, prior) => n + prior.items.length, 0)
+              return (
+                <div key={group.heading} className="clo-layout__ref-group">
+                  <p className="clo-layout__ref-head">{group.heading}</p>
+                  {group.items.map((p, i) => (
+                    <div key={p.id} className="clo-layout__ref-row">
+                      <span className="clo-layout__ref-num">{rowBase + i + 1}.</span>
+                      <span>{p.title.replace(/\.$/, '')}</span>
+                    </div>
+                  ))}
+                </div>
+              )
+            })
+          )}
+        </div>
+      </aside>
+      </div>
+
       {loading ? (
         <div className="program-grid" style={{ marginTop: 8 }}>
           {[0,1,2].map((i)=> (
@@ -604,11 +815,49 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
       ) : (
         <div className="program-panel">
           <div className="program-toolbar">
-            <div className="sd-tabs" style={{ marginBottom: 0, flex: 1 }}>
-              <button className={`sd-tab ${!archived ? 'sd-tab--active' : ''}`} onClick={() => setArchived(false)}>Active</button>
-              <button className={`sd-tab ${archived ? 'sd-tab--active' : ''}`} onClick={() => setArchived(true)}>
+            <div className="sd-tabs" style={{ marginBottom: 0, flex: 1, flexWrap: 'wrap' }}>
+              <button
+                className={`sd-tab ${!archived ? 'sd-tab--active' : ''}`}
+                onClick={() => { setArchived(false); setYearCat(''); setSemCat('') }}
+              >Active</button>
+              <button
+                className={`sd-tab ${archived ? 'sd-tab--active' : ''}`}
+                onClick={() => { setArchived(true); setYearCat(''); setSemCat('') }}
+              >
                 Archive {archivedCount > 0 && <span className="sd-tab__count">{archivedCount}</span>}
               </button>
+              {/* The by-year and by-term filters are one compact dropdown
+                  each, trailing Archive like slicers: choosing a value
+                  switches to the active view and filters it; "All" clears
+                  that axis. Counts in each list respect the other pick. */}
+              <select
+                className="input input--sm"
+                aria-label="Filter by year"
+                style={{ width: 'auto', flexShrink: 0, alignSelf: 'center' }}
+                value={yearCat}
+                onChange={(e) => { setYearCat(e.target.value); if (e.target.value) setArchived(false) }}
+              >
+                <option value="">All years</option>
+                {yearOptions.map((y) => (
+                  <option key={y.value} value={y.value}>
+                    {(yearCounts.get(y.value) ?? 0) > 0 ? `${y.label} (${yearCounts.get(y.value)})` : y.label}
+                  </option>
+                ))}
+              </select>
+              <select
+                className="input input--sm"
+                aria-label="Filter by semester"
+                style={{ width: 'auto', flexShrink: 0, alignSelf: 'center' }}
+                value={semCat}
+                onChange={(e) => { setSemCat(e.target.value); if (e.target.value) setArchived(false) }}
+              >
+                <option value="">All semesters</option>
+                {semOptions.map((s) => (
+                  <option key={s.value} value={s.value}>
+                    {(semCounts.get(s.value) ?? 0) > 0 ? `${s.label} (${semCounts.get(s.value)})` : s.label}
+                  </option>
+                ))}
+              </select>
             </div>
             <ViewModeToggle mode={viewMode} onChange={setViewMode} />
             <label className="program-search" aria-label="Search CLOs">
@@ -636,8 +885,18 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
           </div>
           {visible.length === 0 ? (
             <div className="program-empty" style={{ marginTop: 14 }}>
-              <strong>No course learning outcomes yet.</strong>
-              <span>{query ? `No results for "${query}"` : 'Add your first CLO above.'}</span>
+              <strong>
+                {(semCat || yearCat) && !archived && scopeLabel
+                  ? `No CLOs for ${scopeLabel} yet.`
+                  : 'No course learning outcomes yet.'}
+              </strong>
+              <span>
+                {query
+                  ? `No results for "${query}"`
+                  : (semCat || yearCat) && !archived
+                    ? 'CLOs whose subject matches will appear here.'
+                    : 'Add your first CLO above.'}
+              </span>
             </div>
           ) : viewMode === 'list' ? (
             <div className="resource-list">
@@ -646,7 +905,7 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
                   {editingId === item.id ? renderEdit() : (
                     <>
                       <div className="resource-card__body">
-                        <h4>{item.code} — {item.course || 'No course'}</h4>
+                        <h4>{item.code} — {item.course || 'No course'}{courseTitleByCode(item.course) ? ` — ${courseTitleByCode(item.course)}` : ''}</h4>
                         {item.description && <p>{item.description}</p>}
                         <div style={{ fontSize: 12.5, background: '#f8fafc', border: '1px solid #f1f5f9', borderRadius: 8, padding: '8px 10px', color: '#475569', marginTop: 6 }}>
                           <strong style={{ color: '#64748b' }}>POs:</strong> {item.title || '—'}
@@ -661,9 +920,6 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
                         <button className={`btn btn--sm ${isActive(item) ? 'btn--ghost' : 'btn--primary'}`} onClick={() => handleToggleStatus(item, `clo.${isActive(item) ? 'archived' : 'restored'}`)} disabled={busy || !!editingId} title={isActive(item) ? 'Archive' : 'Restore'}>
                           <Icon name={isActive(item) ? 'archive' : 'restore'} size={13} />
                         </button>
-                        {!isActive(item) && (
-                          <button className="btn btn--danger btn--sm" onClick={() => handleDelete(item.id, 'clo.deleted', item)} disabled={busy || !!editingId} style={{ marginLeft: 'auto' }} title="Delete"><Icon name="trash" size={13} /></button>
-                        )}
                       </div>
                     </>
                   )}
@@ -678,7 +934,7 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
                     <>
                       <div className="program-card__top">
                         <span className="program-card__code">{item.code}</span>
-                        <span className="program-card__status" style={{ background: '#f1f5f9', color: '#64748b', fontSize: 11, padding: '3px 8px', borderRadius: 999 }}>{item.course || '—'}</span>
+                        <span className="program-card__status" style={{ background: '#f1f5f9', color: '#64748b', fontSize: 11, padding: '3px 8px', borderRadius: 999 }}>{item.course || '—'}{courseTitleByCode(item.course) ? ` — ${courseTitleByCode(item.course)}` : ''}</span>
                         <span className={`program-card__status ${isActive(item) ? 'program-card__status--active' : 'program-card__status--archived'}`}>
                           <span className="program-card__status-dot" />{isActive(item) ? 'Active' : 'Archived'}
                         </span>
@@ -693,9 +949,6 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
                         <button className={`btn btn--sm ${isActive(item) ? 'btn--ghost' : 'btn--primary'}`} onClick={() => handleToggleStatus(item, `clo.${isActive(item) ? 'archived' : 'restored'}`)} disabled={busy || !!editingId} title={isActive(item) ? 'Archive' : 'Restore'}>
                           <Icon name={isActive(item) ? 'archive' : 'restore'} size={13} />
                         </button>
-                        {!isActive(item) && (
-                          <button className="btn btn--danger btn--sm" onClick={() => handleDelete(item.id, 'clo.deleted', item)} disabled={busy || !!editingId} style={{ marginLeft: 'auto' }} title="Delete"><Icon name="trash" size={13} /></button>
-                        )}
                       </div>
                     </>
                   )}
@@ -705,6 +958,8 @@ export default function CourseLearningOutcomes({ userEmail }: { userEmail: strin
           )}
         </div>
       )}
+      </div>
+      </div>
 
       {viewClo && (
         <div
