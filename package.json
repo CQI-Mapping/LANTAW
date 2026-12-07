@@ -10,7 +10,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@huggingface/transformers": "^4.3.1",
     "@supabase/supabase-js": "^2.45.4",
     "d3": "^7.9.0",
     "docx": "^9.11.0",
