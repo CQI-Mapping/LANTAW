@@ -66,6 +66,15 @@ export interface TosSheetGridProps {
    * the debounce firing, and tells you it landed.
    */
   onSave: () => void
+  /**
+   * The Save button's tooltip.
+   *
+   * The page's own Save also commits the blueprint and starts a fresh blank
+   * draft, so it says so. A card's Save only flushes, and keeps the default
+   * wording — same button, different job, and the tooltip is where the
+   * difference is worth a sentence.
+   */
+  saveTitle?: string
   /** True while a write is in flight, for the button's own state. */
   saving?: boolean
   /**
@@ -77,8 +86,15 @@ export interface TosSheetGridProps {
    * it is what raises the pending marker on the Save button.
    */
   dirty?: boolean
-  /** Throw away unsaved edits and re-read the blueprint from the database. */
+  /** Throw away unsaved edits and reload the blueprint from the database. */
   onDiscard?: () => void
+  /**
+   * The Discard button's tooltip.
+   *
+   * A card's Discard reverts to the saved row; the page's draft has no saved
+   * copy at all, and its tooltip says exactly that.
+   */
+  discardTitle?: string
 }
 
 /** A green input cell that reads as a flat cell until you click it. */
@@ -120,6 +136,15 @@ function Cell({
       value={value}
       placeholder={placeholder}
       aria-label={label}
+      // Numeric cells highlight their whole value on focus and keep it after
+      // the click's own processing, so typing a 1 over a prefilled 0 replaces
+      // it — you get "1", never "01". Chromium re-collapses a focus-time
+      // selection when the click's mouse-up lands, so the re-select runs
+      // there. It only re-selects, never preventDefault — cancelling the
+      // mouse-up itself is what left the native stepper believing it was
+      // held down and made the value run away last time.
+      onFocus={(e) => { if (type === 'number') e.currentTarget.select() }}
+      onMouseUp={(e) => { if (type === 'number') e.currentTarget.select() }}
       onChange={(e) => onChange(e.target.value)}
     />
   )
@@ -140,6 +165,8 @@ export default function TosSheetGrid({
   saving,
   dirty,
   onDiscard,
+  discardTitle,
+  saveTitle,
 }: TosSheetGridProps) {
   const totals = bloomTotals(sheet.topics)
   const share = shares(sheet.topics, sheet.total)
@@ -241,7 +268,16 @@ export default function TosSheetGrid({
                 )}
               </td>
 
-              <td className="tos-td--num">
+              <td
+                className="tos-td--num"
+                onClick={(e) => {
+                  // The green cell is the click target, not just the number
+                  // box: any click inside it finds the input and focuses it
+                  // (which selects the value), Excel-style.
+                  const input = e.currentTarget.querySelector('input')
+                  if (input && document.activeElement !== input) input.focus()
+                }}
+              >
                 {editable ? (
                   <Cell
                     type="number"
@@ -260,7 +296,16 @@ export default function TosSheetGrid({
               <td className="tos-td--num tos-td--formula">{fmt1(weightedFor(sheet, topic))}</td>
 
               {BLOOM_LEVELS.map((level) => (
-                <td key={level} className="tos-td--num">
+                <td
+                  key={level}
+                  className="tos-td--num"
+                  onClick={(e) => {
+                    // Same rule as the hours cell: the whole green cell is
+                    // the edit box, not just the narrow input strip.
+                    const input = e.currentTarget.querySelector('input')
+                    if (input && document.activeElement !== input) input.focus()
+                  }}
+                >
                   {editable ? (
                     <Cell
                       type="number"
@@ -364,7 +409,7 @@ export default function TosSheetGrid({
             className={`btn btn--primary btn--sm${dirty ? ' btn--pending' : ''}`}
             onClick={onSave}
             disabled={saving}
-            title="Write every pending edit to the database now"
+            title={saveTitle ?? 'Write every pending edit to the database now'}
           >
             {/* The marker is a real character, not a CSS pseudo-element, so it
                 is announced by a screen reader along with the label. */}
@@ -378,7 +423,10 @@ export default function TosSheetGrid({
               type="button"
               className="btn btn--ghost btn--sm"
               onClick={onDiscard}
-              title="Discard unsaved edits and reload the blueprint from the database"
+              title={
+                discardTitle ??
+                'Discard unsaved edits and reload the blueprint from the database'
+              }
             >
               Discard
             </button>

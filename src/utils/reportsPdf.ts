@@ -194,7 +194,7 @@ class Writer {
     d.setTextColor(255, 255, 255)
     d.setFont(SERIF, 'bold')
     d.setFontSize(SIZE.tag)
-    d.text('CQI MONITORING SYSTEM', MARGIN, 5.6)
+    d.text('LANTAW', MARGIN, 5.6)
     d.setFont(SANS, 'normal')
     d.setFontSize(SIZE.tag)
     d.text(`Overall Report  ·  ${this.model.meta.academicYear}`, MARGIN + CONTENT_W, 5.6, { align: 'right' })
@@ -247,7 +247,7 @@ class Writer {
     d.setTextColor(255, 255, 255)
     d.setFont(SERIF, 'bold')
     d.setFontSize(SIZE.wordmark)
-    d.text('CQI MONITORING SYSTEM', MARGIN, 9)
+    d.text('LANTAW', MARGIN, 9)
     d.setFont(SANS, 'normal')
     d.setFontSize(SIZE.tag)
     d.text(`${this.model.meta.institute}  ·  ${this.model.meta.department}`, MARGIN, 13.2)
@@ -590,7 +590,7 @@ export function renderReportsPdf(doc: PdfDoc, model: ReportsPdfModel): void {
   w.sub('Term placement and mapping coverage of every course in the program.')
   const widths = [26, 56, 24, 16, 14, CONTENT_W - 136]
   const aligns: Align[] = ['left', 'left', 'left', 'left', 'right', 'left']
-  w.tableHeader(['Course Code', 'Course Title', 'Academic Year', 'Sem', '#CLOs', 'Mapping Status'], widths, aligns, true)
+  w.tableHeader(['Course Code', 'Course Title', 'Year Level', 'Sem', '#CLOs', 'Mapping Status'], widths, aligns, true)
   if (model.mapping.rows.length === 0) {
     w.empty('No courses in this program yet.')
   } else {
@@ -632,7 +632,7 @@ function stampFooters(doc: PdfDoc, model: ReportsPdfModel): void {
     doc.setTextColor(255, 255, 255)
     doc.setFont(SERIF, 'bold')
     doc.setFontSize(SIZE.foot)
-    doc.text('CQI Monitoring System', MARGIN, y + 6)
+    doc.text('LANTAW', MARGIN, y + 6)
     doc.setFont(SANS, 'normal')
     doc.text(`${model.meta.department}  ·  ${model.meta.institute}`, MARGIN + 38, y + 6)
     doc.setFont(SERIF, 'italic')

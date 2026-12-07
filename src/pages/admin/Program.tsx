@@ -12,7 +12,8 @@ import {
   updateProgram,
   deleteProgram,
 } from '../../services/database'
-import type { Program, Course, ProgramOutcome } from '../../services/database'
+import { visiblePrograms } from '../../utils/programScope'
+import type { Program, Course, ProgramOutcome, Profile } from '../../services/database'
 
 const relProgramId = (v: string | { id: string; code: string; name: string } | null | undefined) =>
   v && typeof v === 'object' ? v.id : v || ''
@@ -27,16 +28,18 @@ const blank: ProgramForm = { code: '', name: '', description: '' }
 
 interface ProgramProps {
   allowDelete?: boolean
+  profile?: Profile | null
 }
 
-export default function Program({ allowDelete = true }: ProgramProps) {
+export default function Program({ allowDelete = true, profile }: ProgramProps) {
+  const isManager = profile?.role === 'manager'
   const createWithName = async (payload: Partial<Program>) =>
     createProgram({ ...payload, name: (payload as Program).name || payload.code || '' })
   const updateWithName = async (id: string, payload: Partial<Program>) =>
     updateProgram(id, { ...payload, name: (payload as Program).name || payload.code || '' })
 
   const crud = useEntityCrud<Program>({
-    loadFn: fetchPrograms,
+    loadFn: useCallback(async () => visiblePrograms(await fetchPrograms(), profile), [profile]),
     createFn: createWithName,
     updateFn: updateWithName,
     deleteFn: deleteProgram,
@@ -152,11 +155,14 @@ export default function Program({ allowDelete = true }: ProgramProps) {
             <p>Manage academic programs — add, edit, archive and organize offerings.</p>
           </div>
         </div>
-        <div className="program-hero__action">
-          <button className="btn btn--primary" onClick={openAdd} aria-label="Add program" title="Add New">
-            <Icon name="plus" size={14} />
-          </button>
-        </div>
+        {!isManager && (
+          <div className="program-hero__action">
+            <button className="btn btn--primary" onClick={openAdd} aria-label="Add program" title="Add New Program">
+              <Icon name="plus" size={14} />
+              Add New Program
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="program-stats">
@@ -167,12 +173,12 @@ export default function Program({ allowDelete = true }: ProgramProps) {
         </div>
         <div className="program-stat">
           <div className="program-stat__label">Active</div>
-          <div className="program-stat__value" style={{ color: '#16a34a' }}>{activeCount}</div>
+          <div className="program-stat__value" style={{ color: 'var(--primary)' }}>{activeCount}</div>
           <div className="program-stat__sub">Currently offered</div>
         </div>
         <div className="program-stat">
           <div className="program-stat__label">Archived</div>
-          <div className="program-stat__value" style={{ color: '#64748b' }}>{archivedCount}</div>
+          <div className="program-stat__value" style={{ color: 'var(--text-muted)' }}>{archivedCount}</div>
           <div className="program-stat__sub">Hidden from lists</div>
         </div>
       </div>
@@ -270,16 +276,16 @@ export default function Program({ allowDelete = true }: ProgramProps) {
           <div className="program-grid" style={{ marginTop: 14 }}>
             {[0, 1, 2, 3].map((i) => (
               <div key={i} className="program-card--2026" style={{ opacity: 0.6 }}>
-                <div style={{ height: 12, background: '#f1f5f9', borderRadius: 6, width: '40%' }} />
-                <div style={{ height: 16, background: '#f1f5f9', borderRadius: 6 }} />
-                <div style={{ height: 40, background: '#f8fafc', borderRadius: 6 }} />
+                <div style={{ height: 12, background: 'var(--bg-soft)', borderRadius: 6, width: '40%' }} />
+                <div style={{ height: 16, background: 'var(--bg-soft)', borderRadius: 6 }} />
+                <div style={{ height: 40, background: 'var(--bg-soft)', borderRadius: 6 }} />
               </div>
             ))}
           </div>
         ) : visible.length === 0 ? (
           <div className="program-empty" style={{ marginTop: 14 }}>
             <strong>No {archived ? 'archived' : 'active'} programs yet.</strong>
-            <span>{q ? `No results for "${query}"` : archived ? 'Archived programs will appear here.' : 'Click "Add New" to create your first program.'}</span>
+            <span>{q ? `No results for "${query}"` : archived ? 'Archived programs will appear here.' : 'Click "Add New Program" to create your first program.'}</span>
           </div>
         ) : viewMode === 'list' ? (
           <div className="resource-list">
@@ -300,16 +306,20 @@ export default function Program({ allowDelete = true }: ProgramProps) {
                   </div>
                 </div>
                 <div className="resource-card__actions">
-                  <button className="btn btn--ghost btn--sm" onClick={() => openEdit(item)} disabled={busy} aria-label={`Edit ${item.code}`} title="Edit">
-                    <Icon name="edit" size={13} />
-                  </button>
-                  <button
-                    className={`btn btn--sm ${isActive(item) ? 'btn--ghost' : 'btn--primary'}`}
-                    onClick={() => handleArchive(item)} aria-label={isActive(item) ? `Archive ${item.code}` : `Restore ${item.code}`} title={isActive(item) ? 'Archive' : 'Restore'}
-                    disabled={busy}
-                  >
-                    <Icon name={isActive(item) ? 'archive' : 'restore'} size={13} />
-                  </button>
+                  {!isManager && (
+                    <>
+                      <button className="btn btn--ghost btn--sm" onClick={() => openEdit(item)} disabled={busy} aria-label={`Edit ${item.code}`} title="Edit">
+                        <Icon name="edit" size={13} />
+                      </button>
+                      <button
+                        className={`btn btn--sm ${isActive(item) ? 'btn--ghost' : 'btn--primary'}`}
+                        onClick={() => handleArchive(item)} aria-label={isActive(item) ? `Archive ${item.code}` : `Restore ${item.code}`} title={isActive(item) ? 'Archive' : 'Restore'}
+                        disabled={busy}
+                      >
+                        <Icon name={isActive(item) ? 'archive' : 'restore'} size={13} />
+                      </button>
+                    </>
+                  )}
                   {!isActive(item) && allowDelete && (
                     <button className="btn btn--danger btn--sm" onClick={() => handleDelete(item.id, 'program.deleted')} disabled={busy} style={{ marginLeft: 'auto' }} aria-label={`Delete ${item.code}`} title="Delete">
                       <Icon name="trash" size={13} />
@@ -340,16 +350,20 @@ export default function Program({ allowDelete = true }: ProgramProps) {
                 <h3 className="program-card__name">{item.name}</h3>
                 <p className="program-card__desc">{item.description || 'No description provided.'}</p>
                 <div className="program-card__actions">
-                  <button className="btn btn--ghost btn--sm" onClick={() => openEdit(item)} disabled={busy} aria-label={`Edit ${item.code}`} title="Edit">
-                    <Icon name="edit" size={13} />
-                  </button>
-                  <button
-                    className={`btn btn--sm ${isActive(item) ? 'btn--ghost' : 'btn--primary'}`}
-                    onClick={() => handleArchive(item)} aria-label={isActive(item) ? `Archive ${item.code}` : `Restore ${item.code}`} title={isActive(item) ? 'Archive' : 'Restore'}
-                    disabled={busy}
-                  >
-                    <Icon name={isActive(item) ? 'archive' : 'restore'} size={13} />
-                  </button>
+                  {!isManager && (
+                    <>
+                      <button className="btn btn--ghost btn--sm" onClick={() => openEdit(item)} disabled={busy} aria-label={`Edit ${item.code}`} title="Edit">
+                        <Icon name="edit" size={13} />
+                      </button>
+                      <button
+                        className={`btn btn--sm ${isActive(item) ? 'btn--ghost' : 'btn--primary'}`}
+                        onClick={() => handleArchive(item)} aria-label={isActive(item) ? `Archive ${item.code}` : `Restore ${item.code}`} title={isActive(item) ? 'Archive' : 'Restore'}
+                        disabled={busy}
+                      >
+                        <Icon name={isActive(item) ? 'archive' : 'restore'} size={13} />
+                      </button>
+                    </>
+                  )}
                   {!isActive(item) && allowDelete && (
                     <button className="btn btn--danger btn--sm" onClick={() => handleDelete(item.id, 'program.deleted')} disabled={busy} style={{ marginLeft: 'auto' }} aria-label={`Delete ${item.code}`} title="Delete">
                       <Icon name="trash" size={13} />

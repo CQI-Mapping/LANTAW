@@ -15,9 +15,10 @@
 --   strategic_goals               — institutional strategic goals (admin/manager)
 --   admin_program_outcomes        — standalone admin-managed PO list
 --   program_educational_objectives— PEOs (admin/manager)
---   admin_course_learning_outcomes— standalone admin-managed CLO list
+--   admin_course_learning_outcomes— standalone CLO list, owned per faculty
 --   ched_memorandum_orders        — CHED memo orders (admin/manager)
---   (admins and managers may create/edit/archive these; only admins delete)
+--   (outcomes: faculty see/edit only their own; admins/managers see all;
+--    only admins delete others' rows)
 --   po_feedback                   — shared CLO→PO pick/reject log (curation)
 -- =============================================================================
 
@@ -59,6 +60,15 @@ CREATE TABLE public.profiles (
     -- See migrations/005-profile-picture-and-nickname.sql for the bucket RLS.
     avatar_url TEXT,
     role user_role NOT NULL DEFAULT 'user',
+    -- Soft delete: 'active' (default) or 'archived'. An archived account stays
+    -- fully restorable and is refused at sign-in; hard delete remains available
+    -- on archived rows. See migrations/008-archived-accounts.sql for existing
+    -- databases.
+    status TEXT NOT NULL DEFAULT 'active',
+    -- Academic context, managed by admins (Users & Accounts) and displayed
+    -- read-only on the Profile page. See migrations/013.
+    department TEXT,
+    designation TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -224,6 +234,9 @@ CREATE TABLE public.program_educational_objectives (
 
 CREATE TABLE public.admin_program_outcomes (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    -- The program a manager-authored outcome belongs to (037); admin
+    -- outcomes stay NULL and are global.
+    program_id UUID REFERENCES public.programs(id) ON DELETE SET NULL,
     code TEXT NOT NULL,
     title TEXT NOT NULL,
     description TEXT,
@@ -258,6 +271,10 @@ DROP INDEX IF EXISTS public.admin_program_outcomes_code_cmo_nulls_equal;
 -- Same CLO code is allowed in different courses (e.g. CLO-1 for CS-101 and CLO-1 for IT21)
 CREATE TABLE public.admin_course_learning_outcomes (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    -- The faculty member who created the row. NULL only for rows that
+    -- predate ownership (see migrations/009-private-clos.sql); unowned rows
+    -- are admin/manager-visible but hidden from faculty.
+    owner_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
     code TEXT NOT NULL,
     course TEXT NOT NULL DEFAULT '',
     title TEXT NOT NULL,
@@ -266,8 +283,11 @@ CREATE TABLE public.admin_course_learning_outcomes (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE UNIQUE INDEX IF NOT EXISTS admin_course_learning_outcomes_code_course_unique
-    ON public.admin_course_learning_outcomes (code, course);
+-- Per-owner uniqueness: two faculty members may both define CLO1 for the
+-- same course; one user still cannot duplicate a code for one course.
+-- (owner_id NULL rows are not pairwise-constrained — NULLs stay distinct.)
+CREATE UNIQUE INDEX IF NOT EXISTS admin_course_learning_outcomes_code_course_owner_unique
+    ON public.admin_course_learning_outcomes (code, course, owner_id);
 DO $$ BEGIN
     IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'admin_course_learning_outcomes_code_key') THEN
         ALTER TABLE public.admin_course_learning_outcomes DROP CONSTRAINT admin_course_learning_outcomes_code_key;
@@ -314,7 +334,31 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
-    INSERT INTO public.profiles (id, email, full_name)
+    -- Closed registration. This trigger fires inside the OAuth callback
+    -- transaction whenever Supabase auto-creates an auth user — for a
+    -- Google identity nobody registered. Only emails the admin or manager
+    -- already registered (their auth row and profile exist from the Add
+    -- user / invite flow) may use the system: an unknown Google sign-up
+    -- raises here, which refuses the whole callback transaction — no auth
+    -- row, no profile, no session — and GoTrue bounces the outsider back
+    -- with a sign-in error. Password-path creations (the admin-users edge
+    -- function and seeded fixtures) carry provider 'email'
+    -- and always seed, so normal account creation is untouched. A
+    -- registered email that signs in with Google does not reach this
+    -- trigger at all: GoTrue matches the existing row and simply signs in.
+    -- (2026-11-06: NEW.app_metadata was never a column of auth.users — reading it
+    --  raised 42703 on every INSERT since 017, while CREATE succeeded. GoTrue's
+    --  column for this is raw_app_meta_data. Corrected in place; see
+    --  migrations/021 for the heal + the runtime probe that catches this class.)
+    IF NEW.raw_app_meta_data->>'provider' = 'google'
+       AND NOT EXISTS (
+           SELECT 1 FROM public.profiles
+           WHERE lower(email) = lower(NEW.email)
+       ) THEN
+        RAISE EXCEPTION 'Google sign-up refused: % is not registered. Accounts are created by the admin or manager.', NEW.email;
+    END IF;
+
+    INSERT INTO public.profiles (id, email, full_name, avatar_url)
     VALUES (
         NEW.id,
         NEW.email,
@@ -322,7 +366,8 @@ BEGIN
             NEW.raw_user_meta_data->>'full_name',
             NEW.raw_user_meta_data->>'name',
             split_part(NEW.email, '@', 1)
-        )
+        ),
+        NULLIF(NEW.raw_user_meta_data->>'avatar_url', '')
     )
     ON CONFLICT (id) DO NOTHING;
     RETURN NEW;
@@ -370,6 +415,65 @@ CREATE POLICY "Admins can update any profile" ON public.profiles FOR UPDATE
     USING (public.current_user_role() = 'admin')
     WITH CHECK (public.current_user_role() = 'admin');
 
+-- RLS decides whether a row may change; it cannot police columns. A signed-in
+-- user may update their OWN row, and without a trigger that door would also
+-- let role/email/status edits through. guard_profile_edits() is the column
+-- half (see migrations/013-profile-academic-fields-and-edit-guard.sql): system
+-- contexts and admin-on-others pass, self-edits are narrowed to the three
+-- identity columns the Profile page edits.
+CREATE OR REPLACE FUNCTION public.guard_profile_edits()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+DECLARE
+    v_caller public.user_role;
+BEGIN
+    IF current_user NOT IN ('authenticated', 'anon') THEN
+        RETURN NEW;
+    END IF;
+    SELECT role INTO v_caller FROM public.profiles WHERE id = auth.uid();
+    IF v_caller = 'admin' AND NEW.id <> auth.uid() THEN
+        RETURN NEW;
+    END IF;
+    -- Manager faculty management (migration 012 + 015): a manager acting on
+    -- ANOTHER person's faculty row may flip ONLY the archive status; every
+    -- other column there stays admins-only.
+    IF v_caller = 'manager' AND NEW.id <> auth.uid() AND OLD.role = 'user' THEN
+        IF NEW.role IS DISTINCT FROM OLD.role
+           OR NEW.email IS DISTINCT FROM OLD.email
+           OR NEW.full_name IS DISTINCT FROM OLD.full_name
+           OR NEW.nickname IS DISTINCT FROM OLD.nickname
+           OR NEW.avatar_url IS DISTINCT FROM OLD.avatar_url
+           OR NEW.program_id IS DISTINCT FROM OLD.program_id
+           OR NEW.department IS DISTINCT FROM OLD.department
+           OR NEW.designation IS DISTINCT FROM OLD.designation THEN
+            RAISE EXCEPTION
+                'Managers may change only the archive status on faculty accounts.'
+                USING ERRCODE = '42501';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF NEW.id IS DISTINCT FROM OLD.id
+       OR NEW.role IS DISTINCT FROM OLD.role
+       OR NEW.email IS DISTINCT FROM OLD.email
+       OR NEW.program_id IS DISTINCT FROM OLD.program_id
+       OR NEW.status IS DISTINCT FROM OLD.status
+       OR NEW.department IS DISTINCT FROM OLD.department
+       OR NEW.designation IS DISTINCT FROM OLD.designation THEN
+        RAISE EXCEPTION
+            'Only administrators can change a role, email, program, status, department or designation.'
+            USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS profiles_edit_guard ON public.profiles;
+CREATE TRIGGER profiles_edit_guard
+    BEFORE UPDATE ON public.profiles
+    FOR EACH ROW EXECUTE FUNCTION public.guard_profile_edits();
+
 -- RESOURCES
 CREATE POLICY "Authenticated users can read resources" ON public.resources FOR SELECT
     USING (auth.role() = 'authenticated');
@@ -388,15 +492,23 @@ CREATE POLICY "Admins can delete resources" ON public.resources FOR DELETE
     USING (public.current_user_role() = 'admin');
 
 -- PROGRAMS
-CREATE POLICY "Authenticated users can read programs" ON public.programs FOR SELECT
-    USING (auth.role() = 'authenticated');
+-- A manager sees only their assigned program and cannot create/edit
+-- programs (036); admins and faculty keep the full read.
+CREATE POLICY "Managers read only their assigned program" ON public.programs FOR SELECT
+    USING (
+        public.current_user_role() IN ('admin', 'user')
+        OR (
+            public.current_user_role() = 'manager'
+            AND id = (SELECT p.program_id FROM public.profiles p WHERE p.id = auth.uid())
+        )
+    );
 
-CREATE POLICY "Managers and admins can create programs" ON public.programs FOR INSERT
-    WITH CHECK (public.current_user_role() IN ('admin', 'manager'));
+CREATE POLICY "Admins can create programs" ON public.programs FOR INSERT
+    WITH CHECK (public.current_user_role() = 'admin');
 
-CREATE POLICY "Managers and admins can update programs" ON public.programs FOR UPDATE
-    USING (public.current_user_role() IN ('admin', 'manager'))
-    WITH CHECK (public.current_user_role() IN ('admin', 'manager'));
+CREATE POLICY "Admins can update programs" ON public.programs FOR UPDATE
+    USING (public.current_user_role() = 'admin')
+    WITH CHECK (public.current_user_role() = 'admin');
 
 CREATE POLICY "Admins can delete programs" ON public.programs FOR DELETE
     USING (public.current_user_role() = 'admin');
@@ -443,28 +555,30 @@ CREATE POLICY "Managers and admins can update course learning outcomes" ON publi
 CREATE POLICY "Admins can delete course learning outcomes" ON public.course_learning_outcomes FOR DELETE
     USING (public.current_user_role() = 'admin');
 
--- Is this address an admin's? Used by the activity log's read policy to keep a
--- manager out of the admin's entries. SECURITY DEFINER so the answer does not
+-- Which role does this email's profile hold? Used by the activity log's read
+-- policy to scope what a manager sees. SECURITY DEFINER so the answer does not
 -- depend on profiles' own RLS staying as permissive as it is today -- two
 -- policies coupled together would mean tightening one silently changing the
 -- other, with nothing to indicate why.
-CREATE OR REPLACE FUNCTION public.is_admin_email(p_email TEXT)
-RETURNS BOOLEAN
+--
+-- lower() on both sides: the log stamps whatever email the auth system
+-- recorded, and a capitalised variant ("Admin@cqi.test") must still resolve to
+-- the same profile row.
+CREATE OR REPLACE FUNCTION public.actor_role(p_email TEXT)
+RETURNS public.user_role
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
 SET search_path = public
 AS $$
-    SELECT EXISTS (
-        SELECT 1
-        FROM public.profiles
-        WHERE role = 'admin'
-          AND email IS NOT DISTINCT FROM p_email
-    );
+    SELECT role
+    FROM public.profiles
+    WHERE lower(email) IS NOT DISTINCT FROM lower(p_email)
+    LIMIT 1;
 $$;
 
-REVOKE ALL ON FUNCTION public.is_admin_email(TEXT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.is_admin_email(TEXT) TO authenticated;
+REVOKE ALL ON FUNCTION public.actor_role(TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.actor_role(TEXT) TO authenticated;
 
 -- ACTIVITY LOGS
 -- No INSERT policy: rows are written server-side only, via the SECURITY DEFINER
@@ -472,24 +586,41 @@ GRANT EXECUTE ON FUNCTION public.is_admin_email(TEXT) TO authenticated;
 -- forge log entries with someone else's email.
 --
 -- Visibility is a hierarchy, not a flat grant: an admin sees every entry, a
--- manager sees faculty and other managers but never an admin's. The earlier
--- form of this policy granted both roles every row, which let a manager read
--- the admin's activity. Existing databases get the same policy, and the same
--- is_admin_email() helper, from migrations/003-manager-log-visibility.sql --
--- apply that one there, never this file.
+-- manager sees faculty entries only — manager, admin and unattributable rows
+-- are outside their level. The earlier forms of this policy granted both
+-- supervisory roles every row, then every non-admin row; the manager's remit
+-- on this page is faculty activity. Existing databases get the same policy,
+-- and the same actor_role() helper, from
+-- migrations/007-manager-log-faculty-only.sql -- apply that one there, never
+-- this file.
 --
 -- The role is read from profiles at query time rather than stored on each row,
 -- so visibility follows an actor's CURRENT role; see the migration for the
--- reasoning. A row with a null user_email cannot be attributed to anyone, so it
--- is hidden from managers too.
+-- reasoning. A row with a null user_email cannot be attributed to anyone, so
+-- it is hidden from managers too.
 CREATE POLICY "Scoped activity log visibility" ON public.activity_logs FOR SELECT
     USING (
         public.current_user_role() = 'admin'
         OR (
             public.current_user_role() = 'manager'
             AND user_email IS NOT NULL
-            AND NOT public.is_admin_email(user_email)
+            AND public.actor_role(user_email) = 'user'
         )
+    );
+
+-- Faculty read the modification history of their assigned subjects:
+-- clo.* actions and the subject's course.description_updated saves,
+-- whose details name a subject they instruct, whoever wrote them — the
+-- trail a newly assigned faculty member picks up. See
+-- 027-faculty-clo-history.sql and 031-course-description-history.sql.
+CREATE POLICY "Faculty read CLO history for their assigned subjects" ON public.activity_logs FOR SELECT
+    USING (
+        public.current_user_role() = 'user'
+        AND (
+            action LIKE 'clo.%'
+            OR action = 'course.description_updated'
+        )
+        AND public.faculty_teaches_course(auth.uid(), COALESCE(details ->> 'course', ''))
     );
 
 -- STRATEGIC GOALS
@@ -512,20 +643,45 @@ CREATE POLICY "Admins can manage strategic_goals" ON public.strategic_goals FOR 
     WITH CHECK (public.current_user_role() = 'admin');
 
 -- ADMIN PROGRAM OUTCOMES
-CREATE POLICY "Authenticated users can read admin_program_outcomes" ON public.admin_program_outcomes FOR SELECT
-    USING (auth.role() = 'authenticated');
+-- A manager reads/creates/edits only their program's outcomes (037);
+-- admin-authored rows are global. Managers still cannot delete.
+CREATE POLICY "Managers read only their program outcomes" ON public.admin_program_outcomes FOR SELECT
+    USING (
+        public.current_user_role() IN ('admin', 'user')
+        OR (
+            public.current_user_role() = 'manager'
+            AND program_id = (SELECT p.program_id FROM public.profiles p WHERE p.id = auth.uid())
+        )
+    );
 
 CREATE POLICY "Admins can manage admin_program_outcomes" ON public.admin_program_outcomes FOR ALL
     USING (public.current_user_role() = 'admin')
     WITH CHECK (public.current_user_role() = 'admin');
 
--- Managers may create and edit program outcomes but not delete them.
-CREATE POLICY "Managers and admins can create admin_program_outcomes" ON public.admin_program_outcomes FOR INSERT
-    WITH CHECK (public.current_user_role() IN ('admin', 'manager'));
+CREATE POLICY "Admins create any outcome, managers only for their program" ON public.admin_program_outcomes FOR INSERT
+    WITH CHECK (
+        public.current_user_role() = 'admin'
+        OR (
+            public.current_user_role() = 'manager'
+            AND program_id = (SELECT p.program_id FROM public.profiles p WHERE p.id = auth.uid())
+        )
+    );
 
-CREATE POLICY "Managers and admins can update admin_program_outcomes" ON public.admin_program_outcomes FOR UPDATE
-    USING (public.current_user_role() IN ('admin', 'manager'))
-    WITH CHECK (public.current_user_role() IN ('admin', 'manager'));
+CREATE POLICY "Admins update any outcome, managers only their program's" ON public.admin_program_outcomes FOR UPDATE
+    USING (
+        public.current_user_role() = 'admin'
+        OR (
+            public.current_user_role() = 'manager'
+            AND program_id = (SELECT p.program_id FROM public.profiles p WHERE p.id = auth.uid())
+        )
+    )
+    WITH CHECK (
+        public.current_user_role() = 'admin'
+        OR (
+            public.current_user_role() = 'manager'
+            AND program_id = (SELECT p.program_id FROM public.profiles p WHERE p.id = auth.uid())
+        )
+    );
 
 -- PROGRAM EDUCATIONAL OBJECTIVES
 CREATE POLICY "Authenticated users can read program_educational_objectives" ON public.program_educational_objectives FOR SELECT
@@ -547,20 +703,158 @@ CREATE POLICY "Admins can manage program_educational_objectives" ON public.progr
     WITH CHECK (public.current_user_role() = 'admin');
 
 -- ADMIN COURSE LEARNING OUTCOMES
-CREATE POLICY "Authenticated users can read admin_course_learning_outcomes" ON public.admin_course_learning_outcomes FOR SELECT
+-- Outcomes are owned by their creator: faculty SELECT/UPDATE/DELETE only
+-- their own rows (ownership is stamped on insert by the app service),
+-- managers keep read oversight of everything, admins keep full control.
+-- Unowned rows (pre-ownership legacy) are admin/manager-visible only.
+-- Faculty writes are ALSO scoped to the subjects the manager assigned
+-- them (courses.instructor_id) — see 026-faculty-clo-assigned-subjects.sql.
+-- The subject-match check lives in one SECURITY DEFINER function so the
+-- policies reference the row's columns bare (policies have no NEW/OLD —
+-- that is a trigger concept; a bare column reads the existing row in
+-- USING and the proposed row in WITH CHECK).
+
+-- The CLO gate reads the course_instructors junction (028): a faculty
+-- member writes CLOs for a subject when they are one of its instructors —
+-- co-teachers on the same subject can each write their own CLO set (the
+-- table's UNIQUE(code, course, owner_id) keeps the sets side by side).
+CREATE OR REPLACE FUNCTION public.faculty_teaches_course(p_uid uuid, p_course text)
+RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.course_instructors ci
+    JOIN public.courses c ON c.id = ci.course_id
+    WHERE ci.faculty_id = p_uid
+      AND upper(regexp_replace(c.code, '\s', '', 'g'))
+        = upper(regexp_replace(COALESCE(p_course, ''), '\s', '', 'g'))
+  );
+$;
+
+-- The faculty member handling a subject can edit that subject's catalog
+-- DESCRIPTION only (030) — the helper updates the description column and
+-- nothing else, and only when the caller is faculty assigned to the
+-- subject. The manager keeps the full course edit.
+CREATE OR REPLACE FUNCTION public.update_assigned_course_description(p_course_id uuid, p_description text)
+RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = public
+AS $
+BEGIN
+  IF public.current_user_role() <> 'user' THEN
+    RAISE EXCEPTION 'Only faculty use this helper.';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM public.course_instructors ci
+    WHERE ci.course_id = p_course_id AND ci.faculty_id = auth.uid()
+  ) THEN
+    RAISE EXCEPTION 'This subject is not assigned to you.';
+  END IF;
+  UPDATE public.courses
+  SET description = COALESCE(p_description, ''),
+      updated_at = now()
+  WHERE id = p_course_id;
+END;
+$;
+
+-- COURSE INSTRUCTORS (028): the junction behind co-teaching — a subject
+-- can be handled by several faculty members. courses.instructor_id stays
+-- as the denormalized primary instructor for existing readers.
+CREATE TABLE IF NOT EXISTS public.course_instructors (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    course_id UUID NOT NULL REFERENCES public.courses(id) ON DELETE CASCADE,
+    faculty_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (course_id, faculty_id)
+);
+
+ALTER TABLE public.course_instructors ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Authenticated users can read course_instructors" ON public.course_instructors FOR SELECT
     USING (auth.role() = 'authenticated');
 
+CREATE POLICY "Managers and admins manage course_instructors" ON public.course_instructors FOR ALL
+    USING (public.current_user_role() IN ('admin', 'manager'))
+    WITH CHECK (public.current_user_role() IN ('admin', 'manager'));
+
+-- The co-teaching cap: at most 3 instructors per subject. A trigger, not a
+-- check constraint — a plain CHECK cannot count sibling rows. See
+-- 029-course-instructor-limit.sql.
+CREATE OR REPLACE FUNCTION public.guard_course_instructor_count()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $
+DECLARE
+  n integer;
+BEGIN
+  SELECT count(*) INTO n
+  FROM public.course_instructors
+  WHERE course_id = NEW.course_id;
+  IF n >= 3 THEN
+    RAISE EXCEPTION 'A subject can have at most 3 instructors.'
+      USING ERRCODE = 'P0001';
+  END IF;
+  RETURN NEW;
+END;
+$;
+
+DROP TRIGGER IF EXISTS course_instructors_max3 ON public.course_instructors;
+
+CREATE TRIGGER course_instructors_max3
+    BEFORE INSERT ON public.course_instructors
+    FOR EACH ROW EXECUTE FUNCTION public.guard_course_instructor_count();
 CREATE POLICY "Admins can manage admin_course_learning_outcomes" ON public.admin_course_learning_outcomes FOR ALL
     USING (public.current_user_role() = 'admin')
     WITH CHECK (public.current_user_role() = 'admin');
 
--- All roles may create and edit course learning outcomes; only admins delete them.
-CREATE POLICY "Authenticated users can create admin_course_learning_outcomes" ON public.admin_course_learning_outcomes FOR INSERT
-    WITH CHECK (public.current_user_role() IN ('admin', 'manager', 'user'));
+CREATE POLICY "Managers can read every course learning outcome" ON public.admin_course_learning_outcomes FOR SELECT
+    USING (public.current_user_role() = 'manager');
 
-CREATE POLICY "Authenticated users can update admin_course_learning_outcomes" ON public.admin_course_learning_outcomes FOR UPDATE
-    USING (public.current_user_role() IN ('admin', 'manager', 'user'))
-    WITH CHECK (public.current_user_role() IN ('admin', 'manager', 'user'));
+-- Faculty read the outcomes of their shared subjects (032): their own
+-- rows plus the co-instructors' sets on any subject they instruct.
+-- Editing stays ownership-bound (026) — the others' rows are read-only.
+CREATE POLICY "Faculty read their shared subjects' outcomes" ON public.admin_course_learning_outcomes FOR SELECT
+    USING (
+        public.current_user_role() = 'user'
+        AND (
+            owner_id = auth.uid()
+            OR public.faculty_teaches_course(auth.uid(), course)
+        )
+    );
+
+CREATE POLICY "Faculty create CLOs for their assigned subjects" ON public.admin_course_learning_outcomes FOR INSERT
+    WITH CHECK (
+        owner_id = auth.uid()
+        AND (
+            public.current_user_role() = 'admin'
+            OR (
+                public.current_user_role() = 'user'
+                AND public.faculty_teaches_course(auth.uid(), course)
+            )
+        )
+    );
+
+-- Faculty edit the outcomes of their shared subjects (033): own rows and
+-- the co-instructors' on any subject they instruct. The proposed row must
+-- sit on a subject the writer teaches (WITH CHECK) — moves outside the
+-- assignment stay refused. Deletion stays ownership-bound (026).
+CREATE POLICY "Faculty edit their shared subjects' outcomes" ON public.admin_course_learning_outcomes FOR UPDATE
+    USING (
+        public.current_user_role() = 'user'
+        AND (
+            owner_id = auth.uid()
+            OR public.faculty_teaches_course(auth.uid(), course)
+        )
+    )
+    WITH CHECK (
+        public.current_user_role() = 'user'
+        AND public.faculty_teaches_course(auth.uid(), course)
+    );
+
+CREATE POLICY "Faculty delete their own course learning outcomes" ON public.admin_course_learning_outcomes FOR DELETE
+    USING (owner_id = auth.uid());
 
 -- CHED MEMORANDUM ORDERS
 CREATE POLICY "Authenticated users can read ched_memorandum_orders" ON public.ched_memorandum_orders FOR SELECT
@@ -662,8 +956,10 @@ GRANT EXECUTE ON FUNCTION public.log_activity(TEXT, JSONB) TO authenticated;
 
 -- ============================================================
 -- ROLE RESTORE / FIRST ADMIN BOOTSTRAP
--- Called by the app on every sign-in. Restores demo account roles
--- and promotes the first user to admin when no admin exists.
+-- Called by the app on every sign-in. Restores demo account roles.
+-- The admin bootstrap is demo-emails-only: admin@cqi.test takes the
+-- admin chair when none exists. Every other email lands as 'user' —
+-- a stranger can never sign their way into admin.
 -- SECURITY DEFINER so it bypasses RLS.
 -- ============================================================
 
@@ -701,8 +997,12 @@ BEGIN
             CASE WHEN v_has_admin THEN 'user'::public.user_role ELSE 'admin'::public.user_role END
         WHEN 'manager@cqi.test' THEN 'manager'::public.user_role
         WHEN 'user@cqi.test' THEN 'user'::public.user_role
-        ELSE
-            CASE WHEN v_has_admin THEN 'user'::public.user_role ELSE 'admin'::public.user_role END
+        -- Everyone else lands as 'user', never admin. The old ELSE branch
+        -- promoted the first unknown signer-in to admin on an admin-less
+        -- system, which handed the keys to any Google account that slipped
+        -- past the allowed-email-domains gate. Real school accounts are
+        -- promoted by an existing admin through Users & Accounts.
+        ELSE 'user'::public.user_role
     END;
 
     IF v_role <> v_current THEN
@@ -884,14 +1184,18 @@ CREATE TABLE IF NOT EXISTS public.tos_exams (
     code TEXT NOT NULL,
     title TEXT NOT NULL,
     exam_type TEXT NOT NULL DEFAULT 'Prelim',
+    -- Stored so anything still reading it (older exports, the library card)
+    -- keeps working; recomposed from semester + school_year on every write.
     term TEXT NOT NULL,
+    semester TEXT,
+    school_year TEXT,
     coverage TEXT,
     prepared_by TEXT,
     total_hours NUMERIC NOT NULL DEFAULT 8,
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (user_id, code, exam_type, term)
+    UNIQUE (user_id, code, exam_type, semester, school_year)
 );
 
 -- One exam carries several blueprints: 'items' for the multiple
@@ -980,3 +1284,59 @@ CREATE POLICY "Users manage own tos_topics" ON public.tos_topics FOR ALL
         JOIN public.tos_exams e ON e.id = s.exam_id
         WHERE s.id = tos_topics.sheet_id AND e.user_id = auth.uid()
     ));
+
+-- ============================================================
+-- GRASPS TASKS
+--
+-- The Generate GRASPS page (faculty) saves each performance
+-- task it builds: one row per document, carrying the six
+-- GRASPS components as plain text (Goal, Role, Audience,
+-- Situation, Product/Performance, Standards).
+--
+-- Private to their owner, exactly like the TOS blueprints:
+-- the policy below scopes every read and write to auth.uid().
+--
+-- See supabase/migrations/025-grasps-tasks.sql for the full
+-- header comment.
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS public.grasps_tasks (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL DEFAULT auth.uid() REFERENCES public.profiles(id) ON DELETE CASCADE,
+    code TEXT NOT NULL,
+    title TEXT NOT NULL,
+    task_type TEXT NOT NULL DEFAULT 'Prelim',
+    -- Recomposed from semester + school_year on every write, kept so anything
+    -- still reading it (an older export, a card) keeps working.
+    term TEXT NOT NULL,
+    semester TEXT,
+    school_year TEXT,
+    -- The six GRASPS components. Each is optional in storage — a task may be
+    -- filed half-written — and the page decides what counts as saveable.
+    goal TEXT,
+    role TEXT,
+    audience TEXT,
+    situation TEXT,
+    product TEXT,
+    standards TEXT,
+    -- The analytic rubric (034): criteria rows scored across the four
+    -- performance levels, each with its point value. Optional — a task
+    -- may be filed without one.
+    rubric JSONB,
+    -- The bullet library choice (035): which glyph the bullet lists print
+    -- with in the Word export. NULL reads as the default disc.
+    bullet_style TEXT,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (user_id, code, task_type, semester, school_year)
+);
+
+CREATE INDEX IF NOT EXISTS grasps_tasks_user_idx ON public.grasps_tasks (user_id);
+
+ALTER TABLE public.grasps_tasks ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Users manage own grasps_tasks" ON public.grasps_tasks;
+CREATE POLICY "Users manage own grasps_tasks" ON public.grasps_tasks FOR ALL
+    USING (auth.uid() = user_id)
+    WITH CHECK (auth.uid() = user_id);
